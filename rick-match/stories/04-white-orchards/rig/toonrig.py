@@ -35,7 +35,7 @@ ARM = (0.78, 0.72); LEG = (1.17, 1.12); STRETCH = 1.12   # bone lengths; max str
 FACE_KEYS = ("eo", "ew", "arc", "look", "brow", "brow_lift", "mo_open", "mo_smile", "mo_wide", "mo_asym", "mo_teeth", "red", "sweat", "vein")
 DEF = dict(lean=0.0, squash=1.0, hop=0.0, dx=0.0, turn=0.0, tilt=0.0, hdx=0.0, hdy=0.0, hsq=1.0, hat_lift=0.0, hat_tilt=0.0,
            gL=0.0, gR=0.0, eL=1.0, eR=1.0, fL=0.0, fR=0.0, pL=0.0, pR=0.0, kL=1.0, kR=1.0, dir=1.0,
-           eo=0.8, ew=0.0, arc=0.0, look=0.0, brow=0.0, brow_lift=0.0, mo_open=0.0, mo_smile=0.1, mo_wide=0.95, mo_asym=0.3,
+           eo=0.8, ew=0.0, arc=0.0, look=0.0, brow=0.0, brow_lift=0.0, mo_open=0.0, mo_smile=0.1, mo_wide=0.95, mo_asym=0.3, mo_teeth=0.0,
            red=0.0, sweat=0.0, vein=0.0)
 
 
@@ -277,7 +277,7 @@ class Toon:
             # lip sync: the line's mouth on every frame it speaks, a nod on each word's stress, the head bobbing with the jaw
             tk = self.talk.get(int(round(f)))
             if tk:
-                V["mo_open"] = tk["o"]; V["mo_wide"] = tk["w"]; V["mo_teeth"] = max(V["mo_teeth"] * 0.5, tk["t"])
+                V["mo_open"] = tk["o"]; V["mo_wide"] = tk["w"]; V["mo_teeth"] = max(V.get("mo_teeth", 0.0) * 0.5, tk["t"])
                 V["mo_smile"] = max(0.55, V["mo_smile"]) * (1.0 - 0.3 * tk["o"])   # rk4: Rick talks through the crescent the whole line   # r5 v3: Rick talks through a crescent grin; only the loudest syllables round into a yell
                 V["hdy"] += 0.05 * tk["o"] - 0.03 * tk["acc"]; V["tilt"] += 2.5 * tk["acc"]; V["hsq"] *= 1.0 + 0.04 * tk["o"]
             bl = max([max(0.0, 1 - abs(f - b) / 1.6) for b in blinks] + [0.0]); bl = min(1.0, bl * 1.6)   # r3e: quicker, fully shut at the middle
