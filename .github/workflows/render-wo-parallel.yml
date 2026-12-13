@@ -1,0 +1,327 @@
+name: Rick White Orchards Parallel Render (8 Bakes + 20 Render Shards)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pct:
+        description: 'Resolution percentage (50 for fast preview, 100 for final 1080x1920)'
+        required: true
+        default: '50'
+      samples:
+        description: 'Cycles samples (6 for preview, 24 for final)'
+        required: true
+        default: '6'
+      mblur:
+        description: 'Enable toonrig.render_mblur (0 or 1)'
+        required: true
+        default: '0'
+      slot_filter:
+        description: 'all or single slot name (e.g. slot1_hook)'
+        required: true
+        default: 'all'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system FFmpeg & fonts + Python deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          python -m pip install --upgrade pip
+          pip install numpy pillow scipy opencv-python-headless faster-whisper requests
+
+      - name: Cache Blender 5.3
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-5.3
+          key: blender-5.3-linux-x64-v2
+
+      - name: Download Blender 5.3 & install Pillow/SciPy into Blender Python if not cached
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender-5.3
+          TAR_NAME=$(curl -s https://download.blender.org/release/Blender5.3/ | grep -oE 'blender-5\.3\.[0-9]+-linux-x64\.tar\.xz' | sort -V | tail -n 1)
+          echo "Downloading $TAR_NAME"
+          curl -fL "https://download.blender.org/release/Blender5.3/${TAR_NAME}" -o /tmp/blender53.tar.xz
+          tar -xf /tmp/blender53.tar.xz -C ~/blender-5.3 --strip-components=1
+          rm -f /tmp/blender53.tar.xz
+          BPY=$(ls ~/blender-5.3/*/python/bin/python3.* | head -n 1)
+          "$BPY" -m ensurepip --upgrade || true
+          "$BPY" -m pip install --no-cache-dir pillow scipy
+
+      - name: Cache Poly Haven CC0 assets
+        id: ph-cache
+        uses: actions/cache@v4
+        with:
+          path: rick-match/assets
+          key: polyhaven-wo-assets-v1
+
+      - name: Fetch Poly Haven CC0 assets for 04-white-orchards
+        run: |
+          python -I scripts/polyhaven.py get \
+            hdri:kloofendal_48d_partly_cloudy_puresky \
+            hdri:kloppenheim_07_puresky \
+            tex:leafy_grass tex:sparse_grass tex:raked_dirt tex:brown_mud_dry \
+            tex:pine_bark tex:rough_wood tex:weathered_planks \
+            model:grass_medium_01 model:island_tree_02 \
+            model:wooden_crate_01 model:wooden_bucket_01 model:wicker_basket_01 \
+            model:Lantern_01 \
+            --assets rick-match/assets
+
+      - name: Align VO words, paint textures & rig parts, plan 8 slots
+        run: |
+          python -I rick-match/stories/04-white-orchards/wo_align_words.py
+          python -I rick-match/stories/04-white-orchards/wo_assets.py
+          python -I rick-match/stories/04-white-orchards/wo_bake.py --plan
+
+      - name: Upload prep bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: prep-bundle
+          path: |
+            audio/vo_words.json
+            rick-match/stories/04-white-orchards/tex
+            rick-match/stories/04-white-orchards/rig/parts
+            rick-match/stories/04-white-orchards/shots/slots.json
+
+  bake-slots:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        slot: [slot1_hook, slot2_stakes, slot3_escalation, slot4_march, slot5_turn, slot6_reveal_mask, slot7_reveal_sun, slot8_payoff]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install FFmpeg & Python deps for lipsync and toonparts face painter
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install numpy pillow scipy
+
+      - name: Restore Blender 5.3 & Poly Haven caches
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-5.3
+          key: blender-5.3-linux-x64-v2
+
+      - uses: actions/cache@v4
+        with:
+          path: rick-match/assets
+          key: polyhaven-wo-assets-v1
+
+      - name: Download prep bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: prep-bundle
+          path: _prep
+
+      - name: Bake slot blend + state.pkl
+        run: |
+          if [ "${{ github.event.inputs.slot_filter }}" != "all" ] && [ "${{ github.event.inputs.slot_filter }}" != "${{ matrix.slot }}" ]; then
+            echo "Skipping ${{ matrix.slot }}"
+            exit 0
+          fi
+          cp _prep/audio/vo_words.json audio/vo_words.json
+          mkdir -p rick-match/stories/04-white-orchards/tex rick-match/stories/04-white-orchards/rig/parts rick-match/stories/04-white-orchards/shots
+          cp -r _prep/rick-match/stories/04-white-orchards/tex/* rick-match/stories/04-white-orchards/tex/
+          cp -r _prep/rick-match/stories/04-white-orchards/rig/parts/* rick-match/stories/04-white-orchards/rig/parts/
+          cp _prep/rick-match/stories/04-white-orchards/shots/slots.json rick-match/stories/04-white-orchards/shots/slots.json
+          ~/blender-5.3/blender -b -y --factory-startup --python-exit-code 1 \
+            -P rick-match/stories/04-white-orchards/wo_bake.py -- \
+            --slot "${{ matrix.slot }}"
+          test -f "rick-match/stories/04-white-orchards/shots/${{ matrix.slot }}/shot.blend"
+
+      - name: Upload baked slot & painted faces
+        if: github.event.inputs.slot_filter == 'all' || github.event.inputs.slot_filter == matrix.slot
+        uses: actions/upload-artifact@v4
+        with:
+          name: baked-${{ matrix.slot }}
+          path: |
+            rick-match/stories/04-white-orchards/shots/${{ matrix.slot }}
+            rick-match/stories/04-white-orchards/rig/faces
+
+  render-shards:
+    needs: bake-slots
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore Blender 5.3 & Poly Haven caches
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-5.3
+          key: blender-5.3-linux-x64-v2
+
+      - uses: actions/cache@v4
+        with:
+          path: rick-match/assets
+          key: polyhaven-wo-assets-v1
+
+      - name: Download prep & baked artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: _artifacts
+
+      - name: Merge baked shots, faces, tex & render assigned frame shard
+        run: |
+          mkdir -p audio rick-match/stories/04-white-orchards/tex rick-match/stories/04-white-orchards/rig/parts rick-match/stories/04-white-orchards/rig/faces rick-match/stories/04-white-orchards/shots out_frames
+          cp _artifacts/prep-bundle/audio/vo_words.json audio/vo_words.json
+          cp -r _artifacts/prep-bundle/rick-match/stories/04-white-orchards/tex/* rick-match/stories/04-white-orchards/tex/
+          cp -r _artifacts/prep-bundle/rick-match/stories/04-white-orchards/rig/parts/* rick-match/stories/04-white-orchards/rig/parts/
+          cp _artifacts/prep-bundle/rick-match/stories/04-white-orchards/shots/slots.json rick-match/stories/04-white-orchards/shots/slots.json
+          for d in _artifacts/baked-*; do
+            for sub in "shots" "rick-match/stories/04-white-orchards/shots"; do
+              if [ -d "$d/$sub" ]; then
+                cp -rn "$d/$sub/"* rick-match/stories/04-white-orchards/shots/ || true
+              fi
+            done
+            for sub in "rig/faces" "faces" "rick-match/stories/04-white-orchards/rig/faces"; do
+              if [ -d "$d/$sub" ]; then
+                cp -rn "$d/$sub/"* rick-match/stories/04-white-orchards/rig/faces/ || true
+              fi
+            done
+          done
+
+          python3 - << 'PY'
+          import json, os, subprocess
+          shard = int("${{ matrix.shard }}")
+          shards = 20
+          pct = "${{ github.event.inputs.pct }}"
+          spp = "${{ github.event.inputs.samples }}"
+          mblur = "${{ github.event.inputs.mblur }}"
+          sfilter = "${{ github.event.inputs.slot_filter }}"
+          meta = json.load(open("rick-match/stories/04-white-orchards/shots/slots.json"))
+          slots = [s for s in meta["slots"] if sfilter == "all" or s["slot"] == sfilter]
+          total = sum(s["nf"] for s in slots)
+          chunk = (total + shards - 1) // shards
+          g0 = shard * chunk + 1
+          g1 = min(total, (shard + 1) * chunk)
+          print(f"Shard {shard}: global frames {g0}..{g1} of {total}", flush=True)
+
+          cursor = 1
+          for s in slots:
+              s_end = cursor + s["nf"] - 1
+              ov0 = max(g0, cursor)
+              ov1 = min(g1, s_end)
+              if ov0 <= ov1:
+                  l0 = ov0 - cursor + 1
+                  l1 = ov1 - cursor + 1
+                  out_dir = f"out_frames/{s['slot']}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  cmd = [
+                      os.path.expanduser("~/blender-5.3/blender"), "-b", "-y", "--factory-startup", "--python-exit-code", "1",
+                      "-P", "rick-match/stories/04-white-orchards/shot_render.py", "--",
+                      "--shot", f"rick-match/stories/04-white-orchards/shots/{s['slot']}",
+                      "--out", out_dir,
+                      "--frames", f"{l0}-{l1}",
+                      "--pct", pct, "--samples", spp, "--mblur", mblur,
+                      "--extra", ".github/workflows/cpu_fallback.py", "--stale-ok"
+                  ]
+                  print("RUN:", " ".join(cmd), flush=True)
+                  subprocess.run(cmd, check=True)
+              cursor = s_end + 1
+          PY
+
+      - name: Upload rendered frames shard
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-shard-${{ matrix.shard }}
+          path: out_frames
+          if-no-files-found: ignore
+
+  assemble-and-qc:
+    needs: render-shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install FFmpeg, fonts & Python deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          pip install numpy pillow scipy opencv-python-headless requests
+
+      - name: Download prep & rendered shards
+        uses: actions/download-artifact@v4
+        with:
+          path: _dl
+
+      - name: Assemble video, burn captions, mix SFX/music & run QC gates
+        run: |
+          mkdir -p audio rick-match/stories/04-white-orchards/shots merged_frames qc_out
+          cp _dl/prep-bundle/audio/vo_words.json audio/vo_words.json
+          cp _dl/prep-bundle/rick-match/stories/04-white-orchards/shots/slots.json rick-match/stories/04-white-orchards/shots/slots.json
+          for d in _dl/frames-shard-*; do
+            if [ -d "$d" ]; then
+              for slotd in "$d"/*; do
+                if [ -d "$slotd" ]; then
+                  sn=$(basename "$slotd")
+                  mkdir -p "merged_frames/$sn"
+                  cp -n "$slotd"/*.png "merged_frames/$sn/" 2>/dev/null || true
+                fi
+              done
+            fi
+          done
+
+          : > qc_out/motion_summary.txt
+          for slotd in merged_frames/*; do
+            if [ -d "$slotd" ]; then
+              sn=$(basename "$slotd")
+              echo "=== $sn ===" >> qc_out/motion_summary.txt
+              python -I rick-match/tools/motion_check.py "$slotd" --plot >> qc_out/motion_summary.txt 2>&1 || true
+              mv "merged_frames/${sn}_motion.png" "qc_out/${sn}_motion.png" 2>/dev/null || true
+            fi
+          done
+
+          if [ "${{ github.event.inputs.slot_filter }}" = "all" ]; then
+            python -I rick-match/stories/04-white-orchards/wo_assemble.py \
+              --frames-root merged_frames \
+              --out qc_out/white_orchards_v1.mp4
+          else
+            sn="${{ github.event.inputs.slot_filter }}"
+            ffmpeg -y -framerate 24 -i "merged_frames/$sn/f%04d.png" \
+              -vf "scale=1080:1920:flags=lanczos,format=yuv420p" \
+              -c:v libx264 -crf 18 -preset fast qc_out/${sn}_preview.mp4
+          fi
+
+          VID=$(ls qc_out/*.mp4 | head -n 1)
+          ffmpeg -y -i "$VID" -vf "fps=1,scale=270:-1,tile=6x7" qc_out/contact_sheet_%d.jpg
+          ffmpeg -y -i "$VID" -vf "scale=720:1280:flags=lanczos" -c:v libx264 -crf 24 -preset slow \
+            -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
+            -c:a aac -b:a 128k -movflags +faststart qc_out/white_orchards_phone.mp4
+          cp rick-match/stories/04-white-orchards/CREDITS_SFX.md qc_out/ 2>/dev/null || true
+
+      - name: Upload final video & QC artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: white-orchards-output
+          path: qc_out
