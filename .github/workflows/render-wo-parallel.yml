@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v2
+          key: polyhaven-wo-assets-v3
 
       - name: Fetch Poly Haven CC0 assets for 04-white-orchards
         run: |
@@ -74,9 +74,11 @@ jobs:
             hdri:kloofendal_48d_partly_cloudy_puresky \
             hdri:kloppenheim_07_puresky \
             tex:leafy_grass tex:sparse_grass tex:raked_dirt tex:brown_mud_dry \
+            tex:park_dirt tex:forest_ground_04 \
             tex:pine_bark tex:rough_wood tex:weathered_planks tex:hessian_230 tex:rusty_metal_04 \
-            model:grass_medium_01 model:island_tree_02 model:tree_small_02 \
+            model:grass_medium_01 model:grass_bermuda_01 model:island_tree_02 model:tree_small_02 \
             model:shrub_04 model:food_apple_01 \
+            model:rock_07 model:stone_01 model:dry_branches_medium_01 \
             model:wooden_crate_01 model:wooden_bucket_01 model:wicker_basket_01 \
             model:Lantern_01 \
             --assets rick-match/assets
@@ -127,7 +129,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v2
+          key: polyhaven-wo-assets-v3
 
       - name: Download prep bundle
         uses: actions/download-artifact@v4
@@ -245,8 +247,8 @@ jobs:
                   lbl = lbl.replace("slot", "s").replace("_t", " | ") + "s"
                   dr.rectangle([cx, cy, cx + tw, cy + hdr], fill=(28, 30, 38))
                   dr.text((cx + 8, cy + 9), lbl, fill=(250, 240, 210), font=font)
-              sheet.save(os.path.join(out_dir, "contact_sheet_v2.jpg"), quality=90)
-              print("Saved contact_sheet_v2.jpg with", len(tiles), "tiles")
+              sheet.save(os.path.join(out_dir, "contact_sheet_v3.jpg"), quality=90)
+              print("Saved contact_sheet_v3.jpg with", len(tiles), "tiles")
 
           # Hero lookdev close-ups 2x2 grid
           if closeups:
@@ -263,8 +265,8 @@ jobs:
                   lbl = os.path.splitext(os.path.basename(cp))[0]
                   dr.rectangle([cx, cy, cx + tw, cy + hdr], fill=(28, 30, 38))
                   dr.text((cx + 12, cy + 9), lbl, fill=(255, 228, 160), font=font_lg)
-              cg.save(os.path.join(out_dir, "closeups_grid_v2.jpg"), quality=92)
-              print("Saved closeups_grid_v2.jpg with", len(closeups), "closeups")
+              cg.save(os.path.join(out_dir, "closeups_grid_v3.jpg"), quality=92)
+              print("Saved closeups_grid_v3.jpg with", len(closeups), "closeups")
 
           # Also include raw painted bug sprites side-by-side if present in prep-bundle
           sp_files = sorted(glob.glob("_all_stills/prep-bundle/rick-match/stories/04-white-orchards/tex/moth_*.png")
@@ -289,7 +291,7 @@ jobs:
       - name: Upload contact sheet & hero closeups
         uses: actions/upload-artifact@v4
         with:
-          name: white-orchards-stills-v2
+          name: white-orchards-stills-v3
           path: stills_out
 
   render-shards:
@@ -318,7 +320,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v2
+          key: polyhaven-wo-assets-v3
 
       - name: Download prep & baked artifacts
         uses: actions/download-artifact@v4
@@ -444,7 +446,7 @@ jobs:
           if [ "${{ github.event.inputs.slot_filter }}" = "all" ]; then
             python -I rick-match/stories/04-white-orchards/wo_assemble.py \
               --frames-root merged_frames \
-              --out qc_out/white_orchards_v2.mp4
+              --out qc_out/white_orchards_v3.mp4
           else
             sn="${{ github.event.inputs.slot_filter }}"
             ffmpeg -y -framerate 24 -i "merged_frames/$sn/f%04d.png" \

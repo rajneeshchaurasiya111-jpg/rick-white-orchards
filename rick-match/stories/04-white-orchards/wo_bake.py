@@ -183,12 +183,14 @@ def setup_scene():
     return sc, cam
 
 
-def place_row_trees(state_west="green", clay_west=0.0, state_east="green", clay_east=0.0):
+def place_row_trees(state_west="green", clay_west=0.0, state_east="green", clay_east=0.0, hf=None):
     """Consistent spatial orchard grid: West row (X=-3.8) = His Farm; East row (X=+3.8) = Neighbor Farm."""
     west_trees, east_trees = [], []
     for k, y in enumerate((5.8, 10.6, 15.4, 20.2)):
-        tw = WS.build_apple_tree(f"west_{k}", (-3.8, y, 0.0), state=state_west, clay_init=clay_west, scale=1.0, seed=10 + k)
-        te = WS.build_apple_tree(f"east_{k}", (3.8, y, 0.0), state=state_east, clay_init=clay_east, scale=1.0, seed=40 + k)
+        zw = (hf(-3.8, y) - 0.04) if hf else 0.0
+        ze = (hf(3.8, y) - 0.04) if hf else 0.0
+        tw = WS.build_apple_tree(f"west_{k}", (-3.8, y, zw), state=state_west, clay_init=clay_west, scale=1.0, seed=10 + k)
+        te = WS.build_apple_tree(f"east_{k}", (3.8, y, ze), state=state_east, clay_init=clay_east, scale=1.0, seed=40 + k)
         west_trees.append(tw)
         east_trees.append(te)
     return west_trees, east_trees
@@ -199,40 +201,45 @@ TOONS = []
 HOOK_FNS = []
 CAM_FLOW = "FlowCamL"
 CLOSEUPS = []  # Optional lookdev close-up shots rendered only when --stills is given
+PICK_FRAMES = None  # Custom 3 beat frames per slot for contact sheet
 
 # ============================================================== 8-SLOT CHOREOGRAPHY
 if SLOT == "slot1_hook":
     # Bright Summer Orchard:
-    # Framing 1 (0..1.8s): Farmer unobstructed blasting soft chalk-white mist onto real green branching apple trees!
-    # Framing 2 (1.8..3.2s): Fast crane pull-out revealing chalk-white orchard row.
-    # Framing 3 (3.2..5.2s): Fence whip -> Neighbors Double-Take & Belly-Laugh ("Snow in summer?").
+    # Smooth HIGH-TO-LOW drone glide ("uper se niche") straight down to unobstructed farmer spraying chalk mist!
+    # Then smooth arc up-and-over fence down to laughing neighbors ("Snow in summer?").
     W = WS.build_orchard_world(mode="day", seed=11)
-    west, east = place_row_trees(state_west="green", clay_west=0.0, state_east="green", clay_east=0.0)
+    hf = W["hf"]
+    west, east = place_row_trees(state_west="green", clay_west=0.0, state_east="green", clay_east=0.0, hf=hf)
     for idx, tw in enumerate(west):
         f0 = 4 + idx * 8
         WS.key_tree_clay(tw, [(1, 0.0), (f0, 0.0), (f0 + 18, 1.0), (NF, 1.0)])
 
-    sprayer = WS.build_sprayer_rig("clay_rig", loc=(-2.95, 5.55, 0.0))
-    WS.build_kaolin_sack("hook_sack1", (-1.52, 4.35, 0.0), rot_z=0.32, scale=0.82)
-    WS.build_kaolin_sack("hook_sack2", (-1.12, 4.65, 0.0), rot_z=-0.22, scale=0.78)
-    WS.build_sign_board("hook_sign", "orchard_sign.png", (-4.7, 2.8, 0.0), rot_z=-0.35)
+    sprayer = WS.build_sprayer_rig("clay_rig", loc=(-2.95, 5.55, hf(-2.95, 5.55)))
+    WS.build_kaolin_sack("hook_sack1", (-1.78, 4.82, hf(-1.78, 4.82)), rot_z=0.28, scale=0.78)
+    WS.build_kaolin_sack("hook_sack2", (-1.34, 5.06, hf(-1.34, 5.06)), rot_z=-0.20, scale=0.74)
+    WS.build_sign_board("hook_sign", "orchard_sign.png", (-4.7, 2.8, hf(-4.7, 2.8)), rot_z=-0.35)
 
     f_mock = f_of("Neighbors pointed", 0.62)
 
     KEYS = [
-        (1, V(-0.82, 1.55, 1.58), V(-2.65, 5.55, 1.82), 25.0),
-        (22, V(-1.05, 2.15, 1.72), V(-3.05, 6.0, 2.08), 26.5),
-        (max(36, f_mock - 26), V(-0.62, -0.55, 2.75), V(-1.90, 10.5, 2.15), 23.0),
-        (max(44, f_mock - 18), V(-0.55, -0.35, 2.68), V(-1.62, 10.5, 2.12), 23.5),
-        (min(NF - 10, f_mock + 16), V(0.78, 1.75, 1.64), V(2.45, 5.1, 1.48), 28.0),
-        (NF, V(0.85, 1.85, 1.66), V(2.50, 5.1, 1.50), 28.5),
+        # Start HIGH drone establishing rich orchard terrain, soil rings, fence & green tree row
+        (1, V(-0.42, -0.35, 4.25), V(-2.15, 6.2, 1.75), 24.0),
+        # Smooth drone slip DOWN right beside farmer spraying real green-to-white apple tree!
+        (22, V(-0.85, 1.48, 1.56), V(-2.45, 5.45, 1.68), 25.0),
+        (36, V(-1.02, 1.98, 1.62), V(-2.65, 5.65, 1.85), 25.5),
+        # Gentle rise over fence revealing white row vs green neighbor row
+        (max(44, f_mock - 22), V(-0.45, 0.05, 2.88), V(-0.95, 9.8, 2.05), 23.0),
+        # Smooth glide down to East laughing neighbors (zero farmer face peeking behind fence!)
+        (min(NF - 10, f_mock + 16), V(0.98, 1.72, 1.62), V(2.58, 5.15, 1.48), 28.0),
+        (NF, V(1.04, 1.82, 1.64), V(2.62, 5.15, 1.50), 28.5),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
 
-    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=1, root=lambda f: V(-2.05, 5.25, 0.0))
-    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=2, root=lambda f: V(2.05, 5.1, 0.0))
-    n2 = TR.Toon("orch_n2", "orch_n2", 1.74, W["key"], cam, seed=3, root=lambda f: V(3.05, 5.3, 0.0))
+    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=1, root=lambda f: V(-2.05, 5.25, hf(-2.05, 5.25)))
+    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=2, root=lambda f: V(2.05, 5.1, hf(2.05, 5.1)))
+    n2 = TR.Toon("orch_n2", "orch_n2", 1.74, W["key"], cam, seed=3, root=lambda f: V(3.05, 5.3, hf(3.05, 5.3)))
     TOONS = [farmer, n1, n2]
 
     apply_expr(farmer, 1, "grin", look=-0.4)
@@ -270,6 +277,7 @@ if SLOT == "slot1_hook":
             pf.hide_render = hide_stream or (u > 0.94)
     HOOK_FNS.append(_hook1)
 
+    PICK_FRAMES = [1, 22, max(1, NF - 4)]
     CLOSEUPS = [
         ("closeup_tree_green.png", 1, V(-1.45, 2.55, 2.30), V(-3.65, 5.8, 2.45), 34.0),
         ("closeup_tree_white.png", NF, V(-1.45, 2.55, 2.30), V(-3.65, 5.8, 2.45), 34.0),
@@ -277,56 +285,74 @@ if SLOT == "slot1_hook":
 
 
 elif SLOT == "slot2_stakes":
-    # Out-and-Back aerial over sunlit Green Neighbor Row -> Detailed moth & beetle cards hunting glowing red apples!
+    # Drone slide HIGH-to-LOW gliding right alongside moths & beetles onto real green apple tree & red apples!
     W = WS.build_orchard_world(mode="day", seed=22)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="green", clay_east=0.0)
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="green", clay_east=0.0, hf=hf)
 
+    # Position bugs right around & landing on the East green apple tree (3.8, 5.8, 2.0..3.0)!
+    perch = [
+        (2.85, 5.15, 2.52),  # moth_a right beside red apples
+        (3.45, 4.92, 2.86),  # moth_b upper green branch
+        (2.68, 5.38, 2.15),  # beetle_a low apple twig
+        (4.15, 5.12, 2.68),  # moth_c canopy flank
+        (3.38, 5.15, 2.22),  # beetle_b perched right near glowing fruit
+    ]
     bugs = [
-        WS.build_bug_card("moth_a", W["sun_proxy"], (3.0, 12.0, 3.6), kind="moth", scale=0.92),
-        WS.build_bug_card("moth_b", W["sun_proxy"], (4.3, 13.0, 3.8), kind="moth", scale=0.80),
-        WS.build_bug_card("beetle_a", W["sun_proxy"], (2.4, 11.2, 3.3), kind="beetle", scale=0.82),
-        WS.build_bug_card("moth_c", W["sun_proxy"], (3.6, 14.0, 3.7), kind="moth", scale=0.86),
-        WS.build_bug_card("beetle_b", W["sun_proxy"], (4.7, 11.6, 3.2), kind="beetle", scale=0.76),
+        WS.build_bug_card("moth_a", W["sun_proxy"], perch[0], kind="moth", scale=0.72),
+        WS.build_bug_card("moth_b", W["sun_proxy"], perch[1], kind="moth", scale=0.62),
+        WS.build_bug_card("beetle_a", W["sun_proxy"], perch[2], kind="beetle", scale=0.64),
+        WS.build_bug_card("moth_c", W["sun_proxy"], perch[3], kind="moth", scale=0.66),
+        WS.build_bug_card("beetle_b", W["sun_proxy"], perch[4], kind="beetle", scale=0.58),
     ]
     f_spot = f_of("by spotting green", 0.52)
     KEYS = [
-        (1, V(0.95, 1.55, 3.92), V(3.6, 9.2, 2.35), 22.0),
-        (max(18, f_spot - 16), V(1.38, 2.35, 3.12), V(3.6, 8.8, 2.42), 25.0),
-        (min(NF - 10, f_spot + 24), V(1.58, 2.95, 2.55), V(3.55, 6.2, 2.45), 34.0),
-        (NF, V(1.65, 3.15, 2.48), V(3.60, 6.1, 2.42), 35.0),
+        # Start high drone revealing full textured orchard + tree rings + bugs heading into East green row
+        (1, V(0.72, 0.85, 4.18), V(3.55, 6.4, 2.25), 23.0),
+        # Smooth diagonal drone slip down right alongside bugs landing on branches!
+        (max(18, f_spot - 14), V(1.38, 2.42, 2.75), V(3.42, 5.45, 2.42), 28.0),
+        # Close slide tracking right onto the tree canopy with bugs AND bright red apples clearly visible!
+        (min(NF - 10, f_spot + 24), V(1.62, 2.88, 2.34), V(3.38, 5.32, 2.40), 33.0),
+        (NF, V(1.68, 3.00, 2.30), V(3.36, 5.30, 2.40), 34.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
 
     def _hook2(f):
         u = (f - 1) / max(1, NF - 1)
+        land = ease(min(1.0, u * 1.45))  # Glide smoothly onto the tree branches & stay buzzing right around them!
         for idx, b in enumerate(bugs):
-            bx = 2.4 + (idx % 3) * 0.90 + 0.30 * math.sin(f * 0.14 + idx * 1.4)
-            by = 11.8 - 6.2 * ease(u) + (idx * 0.45)
-            bz = 3.6 - 0.95 * ease(u) + 0.18 * math.cos(f * 0.22 + idx)
-            b["root"].location = (bx, by, bz)
-            WS.anim_bug_card(b, cam, f, state="hunt", tilt_deg=8.0 * math.sin(f * 0.22 + idx), seed=idx)
+            px, py, pz = perch[idx]
+            sx_ = px - 1.15 * (1.0 - land) + 0.14 * math.sin(f * 0.16 + idx * 1.3)
+            sy_ = py + 2.4 * (1.0 - land) + 0.08 * math.cos(f * 0.14 + idx)
+            sz_ = pz + 1.05 * (1.0 - land) + 0.09 * math.sin(f * 0.24 + idx * 1.1)
+            b["root"].location = (sx_, sy_, sz_)
+            WS.anim_bug_card(b, cam, f, state="hunt", tilt_deg=7.0 * math.sin(f * 0.24 + idx), seed=idx)
     HOOK_FNS.append(_hook2)
+    PICK_FRAMES = [1, max(1, NF // 2), max(1, NF - 2)]
 
 
 elif SLOT == "slot3_escalation":
-    # Hot Amber Afternoon: Detailed pest cards tearing neighbor orchard + angry grower + BUG SPRAY jug
+    # Smooth HIGH-TO-LOW drone swoop down onto angry grower + bugs swarming tight directly on blistered apples!
     W = WS.build_orchard_world(mode="amber", seed=33)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0)
-    WS.build_spray_bottle("chem_jug", (1.65, 5.1, 0.0), scale=1.22)
-    WS.build_sign_board("esc_sign", "crate_sign.png", (5.1, 4.9, 0.0), rot_z=0.35, size=(1.35, 0.52))
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0, hf=hf)
+    WS.build_spray_bottle("chem_jug", (1.65, 5.1, hf(1.65, 5.1)), scale=1.22)
+    WS.build_sign_board("esc_sign", "crate_sign.png", (5.1, 4.9, hf(5.1, 4.9)), rot_z=0.35, size=(1.35, 0.52))
 
-    bugs = [WS.build_bug_card(f"esc_bug_{k}", W["sun_proxy"], (3.4, 6.2, 2.4),
-                              kind="moth" if k % 2 == 0 else "beetle", scale=0.72 + 0.06 * (k % 3)) for k in range(6)]
-    g3 = TR.Toon("orch_g3", "orch_g3", 1.74, W["key"], cam, seed=5, root=lambda f: V(2.05, 5.2, 0.0))
+    bugs = [WS.build_bug_card(f"esc_bug_{k}", W["sun_proxy"], (3.4, 5.6, 2.4),
+                              kind="moth" if k % 2 == 0 else "beetle", scale=0.68 + 0.05 * (k % 3)) for k in range(6)]
+    g3 = TR.Toon("orch_g3", "orch_g3", 1.74, W["key"], cam, seed=5, root=lambda f: V(2.05, 5.2, hf(2.05, 5.2)))
     TOONS = [g3]
 
     f_sprays = f_of("harsh chemical sprays", 0.48)
     KEYS = [
-        (1, V(1.10, 1.35, 2.35), V(3.7, 6.2, 2.30), 26.0),
-        (max(18, f_sprays - 18), V(0.75, 1.65, 1.88), V(2.55, 5.5, 1.65), 27.0),
-        (min(NF - 10, f_sprays + 26), V(0.85, 2.05, 1.72), V(3.05, 5.7, 1.85), 32.0),
-        (NF, V(0.92, 2.15, 1.74), V(3.15, 5.8, 1.90), 33.0),
+        # Start high drone revealing full realistic orchard terrain & fence!
+        (1, V(0.88, 0.35, 3.92), V(3.05, 5.85, 2.05), 24.0),
+        # Smooth glide down right beside angry grower & SPRAY jug
+        (28, V(0.75, 1.55, 1.82), V(2.48, 5.45, 1.65), 26.5),
+        (min(NF - 10, f_sprays + 26), V(0.88, 2.02, 1.72), V(3.02, 5.62, 1.88), 31.0),
+        (NF, V(0.92, 2.12, 1.74), V(3.10, 5.68, 1.92), 32.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -339,20 +365,22 @@ elif SLOT == "slot3_escalation":
     def _hook3(f):
         for k, b in enumerate(bugs):
             ang = f * 0.22 + k * 1.05
-            b["root"].location = (3.45 + 1.05 * math.cos(ang), 5.6 + 0.80 * math.sin(ang), 2.45 + 0.35 * math.sin(f * 0.31 + k))
+            b["root"].location = (3.42 + 0.92 * math.cos(ang), 5.48 + 0.72 * math.sin(ang), 2.42 + 0.32 * math.sin(f * 0.31 + k))
             WS.anim_bug_card(b, cam, f, state="hunt", tilt_deg=12.0 * math.cos(ang), flip_x=(math.sin(ang) > 0), seed=k)
     HOOK_FNS.append(_hook3)
+    PICK_FRAMES = [1, 28, max(1, NF - 2)]
 
 
 elif SLOT == "slot4_march":
-    # Clouds race sunset divide! Mocking growers fold arms as swarm of illustrated pests flies straight across sky!
+    # Clouds race sunset divide! High-to-low drone glide across realistic orchard & fence divide!
     W = WS.build_orchard_world(mode="sunset", seed=44)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0)
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0, hf=hf)
 
     bugs = [WS.build_bug_card(f"march_{k}", W["sun_proxy"], (1.5, 10.0, 3.2),
                               kind="moth" if k < 5 else "beetle", scale=0.80 + 0.05 * (k % 3)) for k in range(8)]
-    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=6, root=lambda f: V(1.65, 5.6, 0.0))
-    g3 = TR.Toon("orch_g3", "orch_g3", 1.74, W["key"], cam, seed=7, root=lambda f: V(2.75, 5.8, 0.0))
+    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=6, root=lambda f: V(1.65, 5.6, hf(1.65, 5.6)))
+    g3 = TR.Toon("orch_g3", "orch_g3", 1.74, W["key"], cam, seed=7, root=lambda f: V(2.75, 5.8, hf(2.75, 5.8)))
     TOONS = [n1, g3]
 
     apply_expr(n1, 1, "smirk", look=-0.6)
@@ -363,9 +391,9 @@ elif SLOT == "slot4_march":
     g3.key(NF - 10, lean=3.0, aLx=0.20, aLy=1.55, aRx=-0.16, aRy=1.55)
 
     KEYS = [
-        (1, V(0.85, 0.45, 1.92), V(0.45, 7.6, 2.05), 24.0),
-        (int(NF * 0.45), V(0.55, 0.35, 2.05), V(-0.55, 8.2, 2.35), 24.0),
-        (NF, V(0.35, 0.25, 2.15), V(-1.65, 8.8, 2.45), 23.0),
+        (1, V(0.88, 0.15, 3.55), V(0.55, 7.6, 1.95), 24.0),
+        (int(NF * 0.45), V(0.55, 0.35, 2.28), V(-0.55, 8.2, 2.28), 24.0),
+        (NF, V(0.35, 0.25, 2.02), V(-1.65, 8.8, 2.42), 23.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -382,23 +410,25 @@ elif SLOT == "slot4_march":
             b["root"].location = (bx, by, bz)
             WS.anim_bug_card(b, cam, f, state="hunt", tilt_deg=-8.0 + 6.0 * math.sin(f * 0.3 + k), flip_x=True, seed=k)
     HOOK_FNS.append(_hook4)
+    PICK_FRAMES = [1, max(1, NF // 2), max(1, NF - 2)]
 
 
 elif SLOT == "slot5_turn":
-    # Eager moths dive down open aisle -> SLAM on midair brakes (instant swap to moth_brake.png!)
-    # Camera looks slightly upward from X=-1.18..-1.28 so glowing sunset sky cleanly silhouettes moth wings!
+    # Drone slide tracking moths straight into white west_0 tree crown -> SLAM on midair brakes right beside white branches!
     W = WS.build_orchard_world(mode="sunset", seed=55)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0)
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0, hf=hf)
 
-    lead = WS.build_bug_card("lead_moth", W["sun_proxy"], (-1.55, 11.2, 2.75), kind="moth", scale=0.98)
-    wingmen = [WS.build_bug_card(f"wing_{k}", W["sun_proxy"], (-2.1 + k * 0.55, 12.6, 3.0), kind="moth", scale=0.68) for k in range(4)]
+    lead = WS.build_bug_card("lead_moth", W["sun_proxy"], (-1.75, 10.6, 2.95), kind="moth", scale=0.92)
+    wingmen = [WS.build_bug_card(f"wing_{k}", W["sun_proxy"], (-2.4 + k * 0.52, 12.0, 3.15), kind="moth", scale=0.62) for k in range(4)]
     f_brake = f_of("then slammed", 0.56)
 
     KEYS = [
-        (1, V(-1.18, 2.15, 1.98), V(-1.45, 8.8, 2.58), 28.0),
-        (max(12, f_brake - 12), V(-1.22, 3.25, 2.02), V(-1.48, 7.2, 2.58), 32.0),
-        (min(NF - 8, f_brake + 18), V(-1.25, 3.65, 2.02), V(-1.45, 6.2, 2.55), 35.0),
-        (NF, V(-1.26, 3.72, 2.05), V(-1.45, 6.1, 2.56), 35.0),
+        # Start higher tracking dive diagonally down toward white orchard row
+        (1, V(-0.98, 1.85, 3.35), V(-1.75, 8.2, 2.55), 26.0),
+        (max(12, f_brake - 12), V(-1.12, 3.05, 2.38), V(-1.95, 6.4, 2.48), 31.0),
+        (min(NF - 8, f_brake + 18), V(-1.18, 3.45, 2.15), V(-2.05, 5.85, 2.45), 34.0),
+        (NF, V(-1.20, 3.55, 2.14), V(-2.05, 5.80, 2.46), 34.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -406,69 +436,72 @@ elif SLOT == "slot5_turn":
     def _hook5(f):
         dive = smooth(1, max(8, f_brake - 4), f)
         skid = smooth(f_brake - 2, f_brake + 14, f)
-        y_pos = 11.4 - 5.4 * dive + 0.35 * math.sin(skid * math.pi)
+        y_pos = 10.8 - 5.15 * dive + 0.30 * math.sin(skid * math.pi)
         st = "brake" if f >= f_brake else "hunt"
         sx = 1.0 + 0.16 * math.sin(skid * math.pi)
         sy = 1.0 - 0.18 * math.sin(skid * math.pi)
-        lead["root"].location = (-1.45 + 0.10 * math.sin(f * 0.45) * skid, y_pos, 2.68 - 0.18 * dive + 0.14 * skid)
+        lead["root"].location = (-2.05 + 0.08 * math.sin(f * 0.45) * skid, y_pos, 2.75 - 0.25 * dive + 0.14 * skid)
         WS.anim_bug_card(lead, cam, f, state=st, tilt_deg=-10.0 * (1.0 - skid) + 14.0 * skid, sx=sx, sy=sy, seed=0)
         for k, wb in enumerate(wingmen):
-            ox = -2.25 + k * 0.56
-            wb["root"].location = (ox, y_pos + 1.15 + (k % 2) * 0.65, 2.95 + 0.22 * math.sin(f * 0.3 + k))
+            ox = -2.65 + k * 0.52
+            wb["root"].location = (ox, y_pos + 0.95 + (k % 2) * 0.55, 2.92 + 0.18 * math.sin(f * 0.3 + k))
             WS.anim_bug_card(wb, cam, f, state=st, tilt_deg=8.0 * (k - 1.5) * skid, seed=k + 1)
     HOOK_FNS.append(_hook5)
+    PICK_FRAMES = [1, max(1, f_brake - 8), min(max(1, NF - 2), f_brake + 14)]
 
 
 elif SLOT == "slot6_reveal_mask":
-    # Cool Dusk Macro: Panicked moths & beetles with chunky white clay-coated boots silhouetted cleanly against deep-blue sky!
+    # Cool Dusk Macro: Clay-booted moths & beetles slipping/bouncing right off white west_0 twigs & fleeing into dusk sky!
     W = WS.build_orchard_world(mode="dusk", seed=66)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0)
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0, hf=hf)
 
-    b_panic1 = WS.build_bug_card("panic1", W["sun_proxy"], (-1.52, 5.75, 2.48), kind="moth", scale=0.96, state="clay")
-    b_panic2 = WS.build_bug_card("panic2", W["sun_proxy"], (-0.85, 6.05, 2.68), kind="beetle", scale=0.88, state="clay")
-    b_panic3 = WS.build_bug_card("panic3", W["sun_proxy"], (-1.92, 6.35, 2.28), kind="moth", scale=0.80, state="clay")
+    b_panic1 = WS.build_bug_card("panic1", W["sun_proxy"], (-2.18, 5.55, 2.42), kind="moth", scale=0.88, state="clay")
+    b_panic2 = WS.build_bug_card("panic2", W["sun_proxy"], (-1.42, 5.82, 2.72), kind="beetle", scale=0.82, state="clay")
+    b_panic3 = WS.build_bug_card("panic3", W["sun_proxy"], (-1.92, 6.18, 3.02), kind="moth", scale=0.72, state="clay")
     f_fled = f_of("panicked and fled", 0.68)
 
     KEYS = [
-        (1, V(-1.12, 3.15, 2.02), V(-1.35, 6.0, 2.52), 34.0),
-        (max(12, f_fled - 8), V(-1.18, 3.45, 2.05), V(-1.35, 6.0, 2.56), 37.0),
-        (NF, V(-0.98, 2.55, 2.15), V(-1.35, 6.5, 2.75), 29.0),
+        (1, V(-0.98, 2.85, 2.38), V(-1.88, 5.78, 2.52), 32.0),
+        (max(12, f_fled - 8), V(-1.08, 3.25, 2.15), V(-1.82, 5.75, 2.62), 35.0),
+        (NF, V(-0.88, 2.35, 2.08), V(-1.45, 6.2, 2.82), 28.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
 
     def _hook6(f):
-        flee = smooth(max(16, f_fled - 4), NF, f)
+        flee = smooth(max(18, f_fled + 4), NF, f)
         for k, b in enumerate((b_panic1, b_panic2, b_panic3)):
-            bx0, by0, bz0 = [(-1.52, 5.75, 2.48), (-0.85, 6.05, 2.68), (-1.92, 6.35, 2.28)][k]
-            bx = bx0 + flee * (3.2 if k % 2 else -3.4)
-            by = by0 + flee * 4.2
-            bz = bz0 + flee * 2.2 + 0.08 * math.sin(f * 0.45 + k)
+            bx0, by0, bz0 = [(-2.18, 5.55, 2.42), (-1.42, 5.82, 2.72), (-1.92, 6.18, 3.02)][k]
+            bx = bx0 + flee * (2.4 if k % 2 else -2.2)
+            by = by0 + flee * 3.0
+            bz = bz0 + flee * 1.9 + 0.08 * math.sin(f * 0.45 + k)
             b["root"].location = (bx, by, bz)
             wob = 16.0 * math.sin(f * 0.85 + k * 1.4) * (1.0 - 0.5 * flee)
             WS.anim_bug_card(b, cam, f, state="clay", tilt_deg=wob, seed=k + 5)
     HOOK_FNS.append(_hook6)
-
+    PICK_FRAMES = [1, max(2, f_fled - 8), max(1, NF - 2)]
     CLOSEUPS = [
-        ("closeup_moth_clay.png", max(2, f_fled - 14), V(-1.18, 3.55, 2.22), V(-1.30, 5.85, 2.55), 42.0),
+        ("closeup_moth_clay.png", max(2, f_fled - 14), V(-1.02, 3.25, 2.18), V(-1.78, 5.72, 2.58), 40.0),
     ]
 
 
 elif SLOT == "slot7_reveal_sun":
-    # Bright Noon: Real forked branch + food_apple_01 macro pair (blistered hot orange vs chalk-white deflecting golden rays!)
+    # Bright Noon: FIXED framing! Wide 27mm so BOTH apples + FULL branch fit with margin AND wfarmer smiles cleanly centered below!
     W = WS.build_orchard_world(mode="day", seed=77)
-    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0)
-    ss = WS.build_sun_shield_pair(loc=(-0.65, 5.4, 2.15))
-    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=8, root=lambda f: V(-1.95, 6.1, 0.0))
+    hf = W["hf"]
+    place_row_trees(state_west="white", clay_west=1.0, state_east="blistered", clay_east=0.0, hf=hf)
+    ss = WS.build_sun_shield_pair(loc=(-0.65, 5.4, 2.24))
+    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=8, root=lambda f: V(-0.65, 6.55, hf(-0.65, 6.55)))
     TOONS = [farmer]
-    apply_expr(farmer, 1, "proud", look=0.3)
-    farmer.key(1, lean=-3.0, aRx=0.6, aRy=2.1, fR=1.0)
-    farmer.key(NF - 6, lean=3.0, aRx=0.55, aRy=2.0)
+    apply_expr(farmer, 1, "proud", look=0.0)
+    farmer.key(1, lean=-2.0, aLx=-0.55, aLy=1.75, aRx=0.58, aRy=2.05, fR=1.0)
+    farmer.key(NF - 6, lean=2.0, aLx=-0.52, aLy=1.70, aRx=0.55, aRy=2.0)
 
     KEYS = [
-        (1, V(-0.68, 2.48, 2.10), V(-0.68, 5.4, 2.18), 34.0),
-        (int(NF * 0.55), V(-0.68, 2.22, 2.12), V(-0.68, 5.4, 2.20), 37.0),
-        (NF, V(-0.76, 2.34, 2.10), V(-0.70, 5.4, 2.18), 35.0),
+        (1, V(-0.65, 1.98, 2.08), V(-0.65, 5.4, 2.06), 27.0),
+        (int(NF * 0.55), V(-0.65, 1.88, 2.08), V(-0.65, 5.4, 2.08), 28.0),
+        (NF, V(-0.65, 1.95, 2.06), V(-0.65, 5.4, 2.06), 27.5),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -476,32 +509,31 @@ elif SLOT == "slot7_reveal_sun":
     def _hook7(f):
         pulse = (f * 0.08) % 1.0
         for dx, r_ in ss["rays_in"]:
-            r_.location = (dx, -0.05, 0.96 - 0.36 * pulse)
+            r_.location = (dx, -0.05, 0.96 - 0.34 * pulse)
         for dx, ang, r_ in ss["rays_out"]:
-            r_.location = (dx + 0.28 * math.sin(ang) * pulse, -0.05, 0.56 + 0.42 * pulse)
+            r_.location = (dx + 0.28 * math.sin(ang) * pulse, -0.05, 0.66 + 0.42 * pulse)
     HOOK_FNS.append(_hook7)
-
-    CLOSEUPS = [
-        ("closeup_sun_shield.png", max(1, NF // 2), V(-0.65, 2.65, 2.18), V(-0.65, 5.4, 2.26), 44.0),
-    ]
+    PICK_FRAMES = [1, max(1, NF // 2), max(1, NF - 2)]
 
 
 elif SLOT == "slot8_payoff":
-    # Rain Shower washes clay clean off real West apple trees -> Golden crimson apple reveal + FULL wicker apple basket!
+    # Golden Rain -> Sunburst: HIGH-TO-LOW drone swoop down onto smiling farmer + FULL overflowing red-apple wicker basket!
     W = WS.build_orchard_world(mode="sunburst", seed=88)
-    west, east = place_row_trees(state_west="rinsed", clay_west=1.0, state_east="bare", clay_east=0.0)
+    hf = W["hf"]
+    west, east = place_row_trees(state_west="rinsed", clay_west=1.0, state_east="bare", clay_east=0.0, hf=hf)
 
     f_rain_end = f_of("revealing crisp", 0.54)
     for tw in west:
         WS.key_tree_clay(tw, [(1, 1.0), (max(6, f_rain_end - 24), 0.85), (f_rain_end + 8, 0.0), (NF, 0.0)])
 
     drops = WS.build_rain_curtain(n=64, center=(-1.5, 6.5, 2.2), span=(8.0, 7.0, 4.4))
-    WS.asset("wicker_basket_01", (-1.22, 4.95, 0.0), rot_z=0.35, height=0.46)
-    WS.fill_apple_basket((-1.22, 4.95, 0.0), basket_h=0.46, n=11, seed=7)
-    WS.build_sign_board("payoff_sign", "crate_sign.png", (-4.4, 4.1, 0.0), rot_z=-0.28, size=(1.35, 0.52))
+    bz_ = hf(-1.22, 4.95) - 0.01
+    WS.asset("wicker_basket_01", (-1.22, 4.95, bz_), rot_z=0.35, height=0.46)
+    WS.fill_apple_basket((-1.22, 4.95, bz_), basket_h=0.46, n=11, seed=7)
+    WS.build_sign_board("payoff_sign", "crate_sign.png", (-4.4, 4.1, hf(-4.4, 4.1)), rot_z=-0.28, size=(1.35, 0.52))
 
-    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=9, root=lambda f: V(-2.35, 5.4, 0.0))
-    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=10, root=lambda f: V(2.15, 6.8, 0.0))
+    farmer = TR.Toon("wfarmer", "wfarmer", 1.72, W["key"], cam, seed=9, root=lambda f: V(-2.35, 5.4, hf(-2.35, 5.4)))
+    n1 = TR.Toon("orch_n1", "orch_n1", 1.70, W["key"], cam, seed=10, root=lambda f: V(2.15, 6.8, hf(2.15, 6.8)))
     TOONS = [farmer, n1]
 
     apply_expr(farmer, 1, "smirk", look=0.2)
@@ -516,10 +548,12 @@ elif SLOT == "slot8_payoff":
     n1.key(NF - 10, lean=16.0, hdy=-0.14)
 
     KEYS = [
-        (1, V(0.15, 0.45, 2.05), V(-1.2, 6.4, 1.85), 24.0),
-        (max(14, f_rain_end - 12), V(-0.62, 1.35, 1.75), V(-2.25, 5.7, 1.78), 26.0),
-        (min(NF - 16, f_rain_end + 10), V(-0.98, 1.85, 1.62), V(-2.05, 5.5, 1.65), 28.5),
-        (NF, V(-1.00, 1.88, 1.62), V(-2.05, 5.5, 1.65), 29.0),
+        # Start HIGH drone showing rain-rinsed orchard row vs bare skeletal neighbor row + realistic textured soil!
+        (1, V(0.28, -0.30, 4.18), V(-1.55, 6.3, 1.85), 24.0),
+        (max(14, f_rain_end - 12), V(-0.58, 1.05, 2.02), V(-1.95, 5.45, 1.62), 24.5),
+        # Final framing wide 25mm: FULL overflowing red-apple basket + farmer + rinsed trees!
+        (min(NF - 16, f_rain_end + 10), V(-0.85, 1.48, 1.56), V(-1.82, 5.25, 1.45), 25.0),
+        (NF, V(-0.88, 1.52, 1.56), V(-1.82, 5.25, 1.45), 25.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -531,6 +565,10 @@ elif SLOT == "slot8_payoff":
             d.location = (x + 0.14 * (4.4 - z), y, z)
             d.hide_render = done_rain
     HOOK_FNS.append(_hook8)
+    PICK_FRAMES = [1, max(1, f_rain_end - 4), max(1, NF - 2)]
+    CLOSEUPS = [
+        ("closeup_ground_detail.png", max(1, NF - 2), V(-0.45, 2.25, 0.85), V(-2.25, 5.35, 0.08), 32.0),
+    ]
 
 else:
     raise ValueError(f"Unknown slot: {SLOT}")
@@ -641,8 +679,7 @@ if STILLS_DIR:
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_depth = "8"
 
-    pick_frames = [1, max(1, NF // 2), max(1, NF - 2)]
-    # Ensure 3 unique frames if NF very small
+    pick_frames = PICK_FRAMES if PICK_FRAMES else [1, max(1, NF // 2), max(1, NF - 2)]
     pick_frames = list(dict.fromkeys(pick_frames))
     for k, pf in enumerate(pick_frames):
         sc.frame_set(pf)
@@ -658,10 +695,14 @@ if STILLS_DIR:
         bpy.ops.render.render(write_still=True)
         print("STILL RENDERED:", out_png, flush=True)
 
+    # Clear camera F-curve AFTER shot.blend is safely saved so Blender never snaps close-up cameras back to FlowCamL!
+    if CLOSEUPS:
+        cam.animation_data_clear()
+        if cam.data.animation_data:
+            cam.data.animation_data_clear()
     for cname, cf, cloc, cat, clens in CLOSEUPS:
         sc.frame_set(cf)
         _st_chk.apply(cf)
-        # Re-orient cameras/cards cleanly for closeup camera angle
         cam.location = cloc
         cam.rotation_quaternion = (cat - cloc).to_track_quat("-Z", "Y")
         cam.data.lens = clens

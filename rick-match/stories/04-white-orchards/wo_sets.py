@@ -465,7 +465,7 @@ def ground_mat(name, layers, haze_col=None, haze_d=(55, 650, 0.0)):
         L(mr.outputs["Result"], tm.inputs["Scale"])
         hue = N.new("ShaderNodeMix")
         hue.data_type = "RGBA"
-        hue.inputs["Factor"].default_value = 0.25
+        hue.inputs["Factor"].default_value = 0.72
         L(tm.outputs[0], hue.inputs["A"])
         ow = N.new("ShaderNodeVectorMath")
         ow.operation = "MULTIPLY"
@@ -483,13 +483,13 @@ def ground_mat(name, layers, haze_col=None, haze_d=(55, 650, 0.0)):
             at.attribute_name = "g%d" % k
             at.attribute_type = "GEOMETRY"
             nz = N.new("ShaderNodeTexNoise")
-            nz.inputs["Scale"].default_value = 1.3
-            nz.inputs["Detail"].default_value = 6
+            nz.inputs["Scale"].default_value = 1.65
+            nz.inputs["Detail"].default_value = 8
             L(xyz, nz.inputs["Vector"])
             ad = N.new("ShaderNodeMath")
             ad.operation = "MULTIPLY_ADD"
-            ad.inputs[1].default_value = 0.6
-            ad.inputs[2].default_value = -0.3
+            ad.inputs[1].default_value = 0.55
+            ad.inputs[2].default_value = -0.275
             L(nz.outputs["Fac"], ad.inputs[0])
             su = N.new("ShaderNodeMath")
             su.operation = "ADD"
@@ -497,8 +497,8 @@ def ground_mat(name, layers, haze_col=None, haze_d=(55, 650, 0.0)):
             L(ad.outputs[0], su.inputs[1])
             sm = N.new("ShaderNodeMapRange")
             sm.interpolation_type = "SMOOTHSTEP"
-            sm.inputs["From Min"].default_value = 0.4
-            sm.inputs["From Max"].default_value = 0.6
+            sm.inputs["From Min"].default_value = 0.36
+            sm.inputs["From Max"].default_value = 0.64
             L(su.outputs[0], sm.inputs["Value"])
             mx = N.new("ShaderNodeMix")
             mx.data_type = "RGBA"
@@ -510,12 +510,12 @@ def ground_mat(name, layers, haze_col=None, haze_d=(55, 650, 0.0)):
 
     L(blend(cols), b.inputs["Base Color"])
     nm = N.new("ShaderNodeNormalMap")
-    nm.inputs["Strength"].default_value = 0.9
+    nm.inputs["Strength"].default_value = 1.65
     L(blend(nrms), nm.inputs["Color"])
     L(nm.outputs[0], b.inputs["Normal"])
     rr = N.new("ShaderNodeMapRange")
-    rr.inputs["To Min"].default_value = 0.72
-    rr.inputs["To Max"].default_value = 0.98
+    rr.inputs["To Min"].default_value = 0.68
+    rr.inputs["To Max"].default_value = 0.96
     bw2 = N.new("ShaderNodeRGBToBW")
     L(blend(rghs), bw2.inputs[0])
     L(bw2.outputs[0], rr.inputs["Value"])
@@ -986,19 +986,19 @@ def trees_bg(n, region, gz, aid="island_tree_02", h=(6.5, 9.5), seed=2, leaf="#4
     return out
 
 
-def grass_scatter(n, region, gz, tint=("#345a1e", "#5b8e30", "#9bc448"), h=(0.24, 0.48), seed=5):
-    gd = os.path.join(A, "grass_medium_01", "textures")
+def grass_scatter(n, region, gz, aid="grass_medium_01", tint=("#345a1e", "#5b8e30", "#9bc448"), h=(0.24, 0.48), seed=5):
+    gd = os.path.join(A, aid)
     if not os.path.exists(gd):
-        return
-    m = bpy.data.materials.get("grass_wo")
+        return []
+    m = bpy.data.materials.get(f"grass_wo_{aid}")
     if not m:
-        m = bpy.data.materials.new("grass_wo")
+        m = bpy.data.materials.new(f"grass_wo_{aid}")
         m.use_nodes = True
         nt = m.node_tree
         N = nt.nodes
         Lk = nt.links.new
         bs = N["Principled BSDF"]
-        bs.inputs["Roughness"].default_value = 0.72
+        bs.inputs["Roughness"].default_value = 0.74
         tc = N.new("ShaderNodeTexCoord")
         sx = N.new("ShaderNodeSeparateXYZ")
         Lk(tc.outputs["Generated"], sx.inputs[0])
@@ -1012,11 +1012,12 @@ def grass_scatter(n, region, gz, tint=("#345a1e", "#5b8e30", "#9bc448"), h=(0.24
         e.color = lin(tint[1])
         Lk(sx.outputs["Z"], ramp.inputs[0])
         Lk(ramp.outputs["Color"], bs.inputs["Base Color"])
-    ms = kit("grass_medium_01")
+    ms = kit(aid)
     if not ms:
-        return
+        return []
     zs = [v.co.z for mm in ms for v in mm.vertices]
-    ht = max(1e-4, max(zs) - min(zs))
+    z0 = min(zs)
+    ht = max(1e-4, max(zs) - z0)
     rng = random.Random(seed)
     out = []
     for _ in range(n):
@@ -1024,11 +1025,64 @@ def grass_scatter(n, region, gz, tint=("#345a1e", "#5b8e30", "#9bc448"), h=(0.24
         if p is None:
             continue
         me = rng.choice(ms)
-        o = put(me, (p[0], p[1], gz(p[0], p[1]) - 0.02), rng.uniform(0, 6.28), rng.uniform(*h) / ht, "grass_wo", shadow=False)
+        s = rng.uniform(*h) / ht
+        o = put(me, (p[0], p[1], gz(p[0], p[1]) - 0.02 - z0 * s), rng.uniform(0, 6.28), s, f"gr_{aid}", shadow=False)
         for idx in range(len(o.material_slots)):
             o.material_slots[idx].link = "OBJECT"
             o.material_slots[idx].material = m
         out.append(o)
+    return out
+
+
+def prop_scatter(n, region, gz, aid, h=(0.08, 0.22), rot_tilt=0.15, seed=41, shadow=True):
+    """Scatter real Poly Haven stones, pebbles, boulders & dry twigs (shared-mesh instanced, zero ink!)."""
+    ms = kit(aid)
+    if not ms:
+        return []
+    z0 = min(v.co.z for mm in ms for v in mm.vertices)
+    ht = max(1e-4, max(v.co.z for mm in ms for v in mm.vertices) - z0)
+    rng = random.Random(seed)
+    out = []
+    for _ in range(n):
+        p = region(rng)
+        if p is None:
+            continue
+        s = rng.uniform(*h) / ht
+        par = empty(f"sc_{aid}", (p[0], p[1], gz(p[0], p[1]) - 0.015 - z0 * s))
+        par.rotation_euler = (rng.uniform(-rot_tilt, rot_tilt), rng.uniform(-rot_tilt, rot_tilt), rng.uniform(0, 6.28))
+        par.scale = (s, s, s)
+        for mm in ms:
+            o = put(mm, (0, 0, 0), 0, 1.0, f"sc_{aid}_m", shadow=shadow)
+            o.parent = par
+        out.append(par)
+    return out
+
+
+def scatter_fallen_apples(gz, west_blistered=False, east_blistered=True, seed=77):
+    """Scatter realistic fallen red (or blistered) food_apple_01 fruit around orchard tree mulch wells."""
+    rng = random.Random(seed)
+    ap_me = load_shared_apple(0.11)
+    orig_ap_mt = ap_me.materials[0] if len(ap_me.materials) else None
+    m_red = make_apple_coat_mat("fall_ap_red", orig_mt=orig_ap_mt, clay_init=0.0, gloss=0.45)
+    m_bad = make_apple_coat_mat("fall_ap_bad", orig_mt=None, blistered=True, clay_init=0.0)
+    out = []
+    for side_x, is_bad in ((-3.8, west_blistered), (3.8, east_blistered)):
+        for ty in (5.8, 10.6, 15.4):
+            cnt = 4 if is_bad else 2
+            for k in range(cnt):
+                ang = rng.uniform(0, 6.28)
+                rad = rng.uniform(0.55, 1.38)
+                ax, ay = side_x + rad * math.cos(ang), ty + rad * math.sin(ang)
+                ao = link(bpy.data.objects.new(f"fap_{side_x:.0f}_{ty:.0f}_{k}", ap_me))
+                ao.location = (ax, ay, gz(ax, ay) + 0.04)
+                ao.rotation_euler = (rng.uniform(-1.2, 1.2), rng.uniform(-1.2, 1.2), rng.uniform(0, 6.28))
+                sc_ = rng.uniform(0.85, 1.15)
+                ao.scale = (sc_, sc_, sc_)
+                mat = m_bad if is_bad else m_red
+                for idx in range(len(ao.material_slots)):
+                    ao.material_slots[idx].link = "OBJECT"
+                    ao.material_slots[idx].material = mat
+                out.append(ao)
     return out
 
 
@@ -1205,7 +1259,7 @@ def build_fence(name, p0, p1, posts=12, z0=0.0):
     for i in range(posts + 1):
         u = i / posts
         px, py = a.x + d.x * u, a.y + d.y * u
-        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((px, py, 0.60)) @ Matrix.Diagonal((0.10, 0.10, 1.24, 1.0)))
+        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((px, py, 0.54)) @ Matrix.Diagonal((0.10, 0.10, 1.38, 1.0)))
     for rz in (0.44, 0.94):
         cx, cy = (a.x + b.x) / 2, (a.y + b.y) / 2
         bmesh.ops.create_cube(
@@ -1651,29 +1705,82 @@ def build_orchard_world(mode="day", seed=1):
         motes((0, 7.5, 2.0), (14, 14, 4.2), 110, "#fff2d4", seed=seed + 5, emit=0.55)
 
     def hf(x, y):
-        return 0.06 * math.sin(x * 0.25) * math.cos(y * 0.18) - (0.018 * abs(x) if abs(x) > 12 else 0.0)
+        base = 0.055 * math.sin(x * 0.24) * math.cos(y * 0.17) - (0.018 * abs(x) if abs(x) > 12 else 0.0)
+        # Subtle tractor wheel-rut depressions along work aisles (X ≈ ±1.85 ± 0.42)
+        rut = 0.0
+        for rx in (-2.25, -1.42, 1.42, 2.25):
+            rut -= 0.032 * math.exp(-((x - rx) / 0.24) ** 2)
+        # Subtle raised orchard soil berms along tree rows (X = ±3.8)
+        berm = 0.055 * (math.exp(-((x + 3.8) / 1.15) ** 2) + math.exp(-((x - 3.8) / 1.15) ** 2))
+        micro = 0.028 * fbm(x, y, 0.35, 3, seed + 1.7)
+        return base + rut + berm + micro
 
-    def row_dirt(x, y):
-        return max(0.0, 1.0 - abs(abs(x) - 1.9) / 0.8) * 0.72
+    TREE_XY = [(sx, ty) for sx in (-3.8, 3.8) for ty in (5.8, 10.6, 15.4, 20.2)]
 
-    gmat = ground_mat("orchard_ground", [
-        ("leafy_grass", "#4d782c", 3.8, 0.32),
-        ("sparse_grass", "#668238", 3.2, 0.30),
-        ("raked_dirt", "#7c6044", 2.4, 0.36),
-    ], haze_col=hcol)
-    ground("orchard_floor", (90, 90), (88, 88), hf, gmat, {"g1": row_dirt, "g2": lambda x, y: row_dirt(x, y) * 0.8}, center=(0, 14))
+    def forest_mask(x, y):
+        # Fallen leaves/organic mulch along split-rail fence base & patchy field borders
+        fence = math.exp(-(x / 0.85) ** 2) * 0.88
+        patch = max(0.0, 0.45 + 0.55 * fbm(x, y, 0.22, 3, seed + 4.1))
+        return min(1.0, max(fence, patch * 0.58))
 
-    rmat = ground_mat("valley_hills", [("sparse_grass", "#4c6c34", 7.0, 0.28), ("brown_mud_dry", "#5a4d3c", 6.0, 0.24)], haze_col=hcol, haze_d=(30, 190, 0.72))
+    def rut_dirt(x, y):
+        # Crisp worn dual tractor wheel-ruts + central orchard lane
+        d = 0.0
+        for rx in (-2.25, -1.42, 1.42, 2.25):
+            d = max(d, math.exp(-((x - rx) / 0.38) ** 2) * 0.96)
+        return d
+
+    def tree_well(x, y):
+        # Rich dark tilled mulch/soil rings right around every apple tree trunk!
+        m = 0.0
+        for tx, ty in TREE_XY:
+            m = max(m, math.exp(-((math.hypot(x - tx, y - ty)) / 1.25) ** 2.4) * 1.0)
+        return m
+
+    layers = [
+        ("sparse_grass", "#7c8c48", 1.55, 0.48),
+        ("forest_ground_04" if os.path.exists(os.path.join(A, "forest_ground_04", "Diffuse.jpg")) else "leafy_grass", "#867052", 1.35, 0.52),
+        ("park_dirt" if os.path.exists(os.path.join(A, "park_dirt", "Diffuse.jpg")) else "raked_dirt", "#967a5a", 1.25, 0.50),
+        ("brown_mud_dry", "#644c34", 1.10, 0.54),
+    ]
+    gmat = ground_mat("orchard_ground", layers, haze_col=hcol)
+    ground("orchard_floor", (90, 90), (160, 160), hf, gmat,
+           {"g1": forest_mask, "g2": rut_dirt, "g3": tree_well}, center=(0, 14))
+
+    rmat = ground_mat("valley_hills", [("sparse_grass", "#4c6c34", 7.0, 0.36), ("brown_mud_dry", "#5a4d3c", 6.0, 0.32)], haze_col=hcol, haze_d=(30, 190, 0.72))
     hill_ring("valley_ridge", 0.0, 14.0, 44.0, 140.0, 16.5, rmat, seed=seed + 3)
 
     trees_bg(16, lambda r: (r.uniform(-34, 34), r.uniform(23, 38)), hf, aid="island_tree_02", h=(6.5, 9.5), seed=seed + 10)
-    grass_scatter(52, lambda r: (r.choice([-1, 1]) * r.uniform(0.25, 0.9) if r.random() < 0.5 else r.uniform(-7.0, 7.0), r.uniform(1.0, 18.0)), hf, seed=seed + 20)
-    shrub_scatter(18, lambda r: (r.choice([-1, 1]) * r.uniform(0.18, 0.62), r.uniform(2.6, 18.5)), hf, aid="shrub_04", h=(0.24, 0.44), seed=seed + 30)
+
+    def _grass_pt(r):
+        # Richer grass clustered along fence, orchard borders & row shoulders (sparser right inside wheel ruts!)
+        choice = r.random()
+        if choice < 0.38:
+            return (r.choice([-1, 1]) * r.uniform(0.14, 0.88), r.uniform(0.8, 20.0))
+        if choice < 0.70:
+            tx, ty = r.choice(TREE_XY)
+            ang = r.uniform(0, 6.28)
+            rad = r.uniform(1.05, 2.05)
+            return (tx + rad * math.cos(ang), ty + rad * math.sin(ang))
+        return (r.uniform(-6.8, 6.8), r.uniform(0.5, 21.0))
+
+    grass_scatter(220, _grass_pt, hf, aid="grass_medium_01", tint=("#2e4f1b", "#5c802e", "#9cb64c"), h=(0.18, 0.42), seed=seed + 20)
+    grass_scatter(180, _grass_pt, hf, aid="grass_bermuda_01", tint=("#3c5622", "#6c8634", "#a8a852"), h=(0.10, 0.28), seed=seed + 25)
+    shrub_scatter(34, lambda r: (r.choice([-1, 1]) * r.uniform(0.18, 0.72), r.uniform(1.8, 19.5)), hf, aid="shrub_04", h=(0.24, 0.46), seed=seed + 30)
+
+    # Natural stones, pebbles & fallen orchard twigs (zero ink hull!)
+    prop_scatter(24, lambda r: (r.choice([-1, 1]) * r.uniform(0.18, 2.85), r.uniform(1.0, 17.5)), hf, "rock_07", h=(0.06, 0.16), rot_tilt=0.12, seed=seed + 41)
+    prop_scatter(20, lambda r: (r.choice([-1, 1]) * r.uniform(0.25, 4.8), r.uniform(1.5, 18.0)), hf, "stone_01", h=(0.05, 0.13), rot_tilt=0.12, seed=seed + 43)
+    prop_scatter(24, lambda r: (r.choice([-3.8, 3.8]) + r.uniform(-1.5, 1.5), r.choice([5.8, 10.6, 15.4]) + r.uniform(-1.5, 1.5)), hf, "dry_branches_medium_01", h=(0.06, 0.14), rot_tilt=0.06, seed=seed + 47)
+    scatter_fallen_apples(hf, west_blistered=False, east_blistered=(mode in ("amber", "sunset", "dusk", "sunburst")), seed=seed + 53)
 
     build_fence("split_fence", (0.0, 1.8), (0.0, 21.0), posts=14)
-    asset("wooden_crate_01", (-5.5, 4.2, hf(-5.5, 4.2)), rot_z=0.35, height=0.65)
-    asset("wooden_bucket_01", (-4.8, 4.5, hf(-4.8, 4.5)), rot_z=-0.4, height=0.44)
-    asset("wooden_crate_01", (5.4, 4.5, hf(5.4, 4.5)), rot_z=-0.25, height=0.65)
+    for _aid, _pos, _rz, _h in (
+        ("wooden_crate_01", (-5.5, 4.2), 0.35, 0.65),
+        ("wooden_bucket_01", (-4.8, 4.5), -0.4, 0.44),
+        ("wooden_crate_01", (5.4, 4.5), -0.25, 0.65),
+    ):
+        asset(_aid, (_pos[0], _pos[1], hf(_pos[0], _pos[1]) - 0.01), rot_z=_rz, height=_h)
     if mode in ("dusk",):
         asset("Lantern_01", (-4.6, 5.2, 1.85), rot_z=0.2, height=0.45)
 
