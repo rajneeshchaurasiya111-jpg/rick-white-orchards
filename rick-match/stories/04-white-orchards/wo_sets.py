@@ -1753,19 +1753,26 @@ def build_orchard_world(mode="day", seed=1):
     trees_bg(16, lambda r: (r.uniform(-34, 34), r.uniform(23, 38)), hf, aid="island_tree_02", h=(6.5, 9.5), seed=seed + 10)
 
     def _grass_pt(r):
-        # Richer grass clustered along fence, orchard borders & row shoulders (sparser right inside wheel ruts!)
-        choice = r.random()
-        if choice < 0.38:
-            return (r.choice([-1, 1]) * r.uniform(0.14, 0.88), r.uniform(0.8, 20.0))
-        if choice < 0.70:
-            tx, ty = r.choice(TREE_XY)
-            ang = r.uniform(0, 6.28)
-            rad = r.uniform(1.05, 2.05)
-            return (tx + rad * math.cos(ang), ty + rad * math.sin(ang))
-        return (r.uniform(-6.8, 6.8), r.uniform(0.5, 21.0))
+        # Richer grass clustered along fence, orchard borders & tree-well shoulders (never inside wheel ruts!)
+        for _ in range(10):
+            choice = r.random()
+            if choice < 0.34:
+                x, y = r.choice([-1, 1]) * r.uniform(0.14, 0.88), r.uniform(0.8, 20.0)
+            elif choice < 0.64:
+                tx, ty = r.choice(TREE_XY)
+                ang = r.uniform(0, 6.28)
+                rad = r.uniform(1.05, 2.15)
+                x, y = tx + rad * math.cos(ang), ty + rad * math.sin(ang)
+            elif choice < 0.84:
+                x, y = r.choice([-1, 1]) * r.uniform(4.2, 9.2), r.uniform(1.5, 22.0)
+            else:
+                x, y = r.uniform(-6.8, 6.8), r.uniform(0.5, 21.0)
+            if abs(abs(x) - 1.85) >= 0.56:
+                return (x, y)
+        return (r.choice([-1, 1]) * r.uniform(0.2, 0.8), r.uniform(1.0, 18.0))
 
-    grass_scatter(220, _grass_pt, hf, aid="grass_medium_01", tint=("#2e4f1b", "#5c802e", "#9cb64c"), h=(0.18, 0.42), seed=seed + 20)
-    grass_scatter(180, _grass_pt, hf, aid="grass_bermuda_01", tint=("#3c5622", "#6c8634", "#a8a852"), h=(0.10, 0.28), seed=seed + 25)
+    grass_scatter(300, _grass_pt, hf, aid="grass_medium_01", tint=("#2e4f1b", "#5c802e", "#9cb64c"), h=(0.18, 0.42), seed=seed + 20)
+    grass_scatter(200, _grass_pt, hf, aid="grass_bermuda_01", tint=("#3c5622", "#6c8634", "#a8a852"), h=(0.10, 0.28), seed=seed + 25)
     shrub_scatter(34, lambda r: (r.choice([-1, 1]) * r.uniform(0.18, 0.72), r.uniform(1.8, 19.5)), hf, aid="shrub_04", h=(0.24, 0.46), seed=seed + 30)
 
     # Natural stones, pebbles & fallen orchard twigs (zero ink hull!)

@@ -227,12 +227,12 @@ if SLOT == "slot1_hook":
         (1, V(-0.42, -0.35, 4.25), V(-2.15, 6.2, 1.75), 24.0),
         # Smooth drone slip DOWN right beside farmer spraying real green-to-white apple tree!
         (22, V(-0.85, 1.48, 1.56), V(-2.45, 5.45, 1.68), 25.0),
-        (36, V(-1.02, 1.98, 1.62), V(-2.65, 5.65, 1.85), 25.5),
+        (36, V(-1.12, 2.08, 1.62), V(-2.65, 5.65, 1.85), 25.5),
         # Gentle rise over fence revealing white row vs green neighbor row
         (max(44, f_mock - 22), V(-0.45, 0.05, 2.88), V(-0.95, 9.8, 2.05), 23.0),
-        # Smooth glide down to East laughing neighbors (zero farmer face peeking behind fence!)
-        (min(NF - 10, f_mock + 16), V(0.98, 1.72, 1.62), V(2.58, 5.15, 1.48), 28.0),
-        (NF, V(1.04, 1.82, 1.64), V(2.62, 5.15, 1.50), 28.5),
+        # Smooth glide across to East laughing neighbors, then keep sliding forward closer as n1 speaks "Snow in summer?"!
+        (min(NF - 14, f_mock + 12), V(0.88, 1.48, 1.66), V(2.45, 5.12, 1.52), 27.0),
+        (NF, V(1.36, 2.45, 1.54), V(2.38, 5.08, 1.48), 31.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -351,8 +351,8 @@ elif SLOT == "slot3_escalation":
         (1, V(0.88, 0.35, 3.92), V(3.05, 5.85, 2.05), 24.0),
         # Smooth glide down right beside angry grower & SPRAY jug
         (28, V(0.75, 1.55, 1.82), V(2.48, 5.45, 1.65), 26.5),
-        (min(NF - 10, f_sprays + 26), V(0.88, 2.02, 1.72), V(3.02, 5.62, 1.88), 31.0),
-        (NF, V(0.92, 2.12, 1.74), V(3.10, 5.68, 1.92), 32.0),
+        (min(NF - 10, f_sprays + 26), V(0.88, 2.02, 1.72), V(3.02, 5.62, 1.88), 30.5),
+        (NF, V(1.18, 2.48, 1.66), V(2.92, 5.55, 1.82), 32.5),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -499,9 +499,9 @@ elif SLOT == "slot7_reveal_sun":
     farmer.key(NF - 6, lean=2.0, aLx=-0.52, aLy=1.70, aRx=0.55, aRy=2.0)
 
     KEYS = [
-        (1, V(-0.65, 1.98, 2.08), V(-0.65, 5.4, 2.06), 27.0),
-        (int(NF * 0.55), V(-0.65, 1.88, 2.08), V(-0.65, 5.4, 2.08), 28.0),
-        (NF, V(-0.65, 1.95, 2.06), V(-0.65, 5.4, 2.06), 27.5),
+        (1, V(-0.98, 2.12, 2.12), V(-0.62, 5.4, 2.08), 26.5),
+        (int(NF * 0.55), V(-0.65, 1.84, 2.08), V(-0.65, 5.4, 2.06), 27.5),
+        (NF, V(-0.34, 1.68, 2.04), V(-0.68, 5.4, 2.06), 27.0),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
@@ -549,11 +549,11 @@ elif SLOT == "slot8_payoff":
 
     KEYS = [
         # Start HIGH drone showing rain-rinsed orchard row vs bare skeletal neighbor row + realistic textured soil!
-        (1, V(0.28, -0.30, 4.18), V(-1.55, 6.3, 1.85), 24.0),
-        (max(14, f_rain_end - 12), V(-0.58, 1.05, 2.02), V(-1.95, 5.45, 1.62), 24.5),
-        # Final framing wide 25mm: FULL overflowing red-apple basket + farmer + rinsed trees!
-        (min(NF - 16, f_rain_end + 10), V(-0.85, 1.48, 1.56), V(-1.82, 5.25, 1.45), 25.0),
-        (NF, V(-0.88, 1.52, 1.56), V(-1.82, 5.25, 1.45), 25.0),
+        (1, V(0.32, -0.35, 4.18), V(-1.52, 6.25, 1.82), 24.0),
+        (max(14, f_rain_end - 14), V(-0.32, 0.85, 2.22), V(-1.78, 5.45, 1.62), 24.5),
+        # Continuous smooth lateral + forward glide right toward grinning farmer while keeping FULL overflowing basket framed!
+        (min(NF - 16, f_rain_end + 10), V(-0.82, 1.55, 1.62), V(-1.82, 5.25, 1.48), 24.0),
+        (NF, V(-1.32, 2.02, 1.54), V(-1.88, 5.20, 1.48), 23.5),
     ]
     PATH = R4.FlowCamL(KEYS)
     PATH.key_camera(cam, range(1, NF + 1))
