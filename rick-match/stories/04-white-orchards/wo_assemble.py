@@ -262,10 +262,10 @@ def main():
             f"loudnorm=I=-14.1:TP=-2.0:LRA=2.3:linear=true:"
             f"measured_I={js['input_i']}:measured_TP={js['input_tp']}:"
             f"measured_LRA={js['input_lra']}:measured_thresh={js['input_thresh']}:"
-            f"offset={js['target_offset']},alimiter=limit=0.794"
+            f"offset={js['target_offset']},alimiter=limit=0.794:level=0"
         )
     else:
-        ln_f = "loudnorm=I=-14.1:TP=-2.0:LRA=2.3,alimiter=limit=0.794"
+        ln_f = "loudnorm=I=-14.1:TP=-2.0:LRA=2.3,alimiter=limit=0.794:level=0"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", pre_wav, "-af", ln_f, "-ar", "48000", mixed], check=True)
 
     os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
