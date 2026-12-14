@@ -1,16 +1,20 @@
-name: Rick White Orchards Parallel Render (8 Bakes + 20 Render Shards)
+name: Rick White Orchards Parallel Render (Stills Sheet or 8 Bakes + 20 Shards)
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'stills (fast 24-tile contact sheet + 4 hero closeups) or full (20-shard MP4)'
+        required: true
+        default: 'stills'
       pct:
-        description: 'Resolution percentage (50 for fast preview, 100 for final 1080x1920)'
+        description: 'Resolution percentage (50 for fast stills/preview, 100 for final 1080x1920)'
         required: true
         default: '50'
       samples:
-        description: 'Cycles samples (6 for preview, 24 for final)'
+        description: 'Cycles samples (12 for stills, 6 for preview, 24 for final)'
         required: true
-        default: '6'
+        default: '12'
       mblur:
         description: 'Enable toonrig.render_mblur (0 or 1)'
         required: true
@@ -62,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v1
+          key: polyhaven-wo-assets-v2
 
       - name: Fetch Poly Haven CC0 assets for 04-white-orchards
         run: |
@@ -70,8 +74,9 @@ jobs:
             hdri:kloofendal_48d_partly_cloudy_puresky \
             hdri:kloppenheim_07_puresky \
             tex:leafy_grass tex:sparse_grass tex:raked_dirt tex:brown_mud_dry \
-            tex:pine_bark tex:rough_wood tex:weathered_planks \
-            model:grass_medium_01 model:island_tree_02 \
+            tex:pine_bark tex:rough_wood tex:weathered_planks tex:hessian_230 tex:rusty_metal_04 \
+            model:grass_medium_01 model:island_tree_02 model:tree_small_02 \
+            model:shrub_04 model:food_apple_01 \
             model:wooden_crate_01 model:wooden_bucket_01 model:wicker_basket_01 \
             model:Lantern_01 \
             --assets rick-match/assets
@@ -122,7 +127,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v1
+          key: polyhaven-wo-assets-v2
 
       - name: Download prep bundle
         uses: actions/download-artifact@v4
@@ -130,24 +135,35 @@ jobs:
           name: prep-bundle
           path: _prep
 
-      - name: Bake slot blend + state.pkl
+      - name: Bake slot blend + state.pkl (and fast stills when mode=stills)
         run: |
           if [ "${{ github.event.inputs.slot_filter }}" != "all" ] && [ "${{ github.event.inputs.slot_filter }}" != "${{ matrix.slot }}" ]; then
             echo "Skipping ${{ matrix.slot }}"
             exit 0
           fi
           cp _prep/audio/vo_words.json audio/vo_words.json
-          mkdir -p rick-match/stories/04-white-orchards/tex rick-match/stories/04-white-orchards/rig/parts rick-match/stories/04-white-orchards/shots
+          mkdir -p rick-match/stories/04-white-orchards/tex rick-match/stories/04-white-orchards/rig/parts rick-match/stories/04-white-orchards/shots _stills
           cp -r _prep/rick-match/stories/04-white-orchards/tex/* rick-match/stories/04-white-orchards/tex/
           cp -r _prep/rick-match/stories/04-white-orchards/rig/parts/* rick-match/stories/04-white-orchards/rig/parts/
           cp _prep/rick-match/stories/04-white-orchards/shots/slots.json rick-match/stories/04-white-orchards/shots/slots.json
+          EXTRA_ARGS=""
+          if [ "${{ github.event.inputs.mode }}" = "stills" ]; then
+            EXTRA_ARGS="--stills _stills --stills-pct ${{ github.event.inputs.pct }} --stills-spp ${{ github.event.inputs.samples }}"
+          fi
           ~/blender-5.3/blender -b -y --factory-startup --python-exit-code 1 \
             -P rick-match/stories/04-white-orchards/wo_bake.py -- \
-            --slot "${{ matrix.slot }}"
+            --slot "${{ matrix.slot }}" $EXTRA_ARGS
           test -f "rick-match/stories/04-white-orchards/shots/${{ matrix.slot }}/shot.blend"
 
-      - name: Upload baked slot & painted faces
-        if: github.event.inputs.slot_filter == 'all' || github.event.inputs.slot_filter == matrix.slot
+      - name: Upload stills for contact sheet (mode=stills)
+        if: github.event.inputs.mode == 'stills' && (github.event.inputs.slot_filter == 'all' || github.event.inputs.slot_filter == matrix.slot)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stills-${{ matrix.slot }}
+          path: _stills
+
+      - name: Upload baked slot & painted faces (mode=full)
+        if: github.event.inputs.mode == 'full' && (github.event.inputs.slot_filter == 'all' || github.event.inputs.slot_filter == matrix.slot)
         uses: actions/upload-artifact@v4
         with:
           name: baked-${{ matrix.slot }}
@@ -155,8 +171,130 @@ jobs:
             rick-match/stories/04-white-orchards/shots/${{ matrix.slot }}
             rick-match/stories/04-white-orchards/rig/faces
 
+  contact-sheet:
+    needs: bake-slots
+    if: github.event.inputs.mode == 'stills'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow & DejaVu fonts
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core
+          pip install pillow
+
+      - name: Download slot stills
+        uses: actions/download-artifact@v4
+        with:
+          path: _all_stills
+
+      - name: Stitch labeled full-video contact sheet & hero closeups grid
+        run: |
+          python3 - << 'PY'
+          import glob, os, shutil
+          from PIL import Image, ImageDraw, ImageFont
+
+          out_dir = "stills_out"
+          os.makedirs(out_dir, exist_ok=True)
+          slot_order = [
+              "slot1_hook", "slot2_stakes", "slot3_escalation", "slot4_march",
+              "slot5_turn", "slot6_reveal_mask", "slot7_reveal_sun", "slot8_payoff",
+          ]
+          tiles = []
+          closeups = []
+          for p in sorted(glob.glob("_all_stills/stills-*/*.png")):
+              bn = os.path.basename(p)
+              if bn.startswith("closeup_"):
+                  closeups.append(p)
+                  shutil.copy2(p, os.path.join(out_dir, bn))
+              else:
+                  tiles.append(p)
+
+          def sort_key(path):
+              bn = os.path.basename(path)
+              for idx, sn in enumerate(slot_order):
+                  if bn.startswith(sn + "_"):
+                      return (idx, bn)
+              return (99, bn)
+          tiles.sort(key=sort_key)
+
+          try:
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 17)
+              font_lg = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 24)
+          except Exception:
+              font = ImageFont.load_default()
+              font_lg = font
+
+          # Main 24-tile contact sheet (4 cols x 6 rows)
+          if tiles:
+              tw, th, hdr = 360, 640, 38
+              cols = 4
+              rows = (len(tiles) + cols - 1) // cols
+              sheet = Image.new("RGB", (cols * tw, rows * (th + hdr)), (18, 18, 22))
+              dr = ImageDraw.Draw(sheet)
+              for i, tp in enumerate(tiles):
+                  im = Image.open(tp).convert("RGB").resize((tw, th), Image.LANCZOS)
+                  cx, cy = (i % cols) * tw, (i // cols) * (th + hdr)
+                  sheet.paste(im, (cx, cy + hdr))
+                  lbl = os.path.splitext(os.path.basename(tp))[0]
+                  lbl = lbl.replace("slot", "s").replace("_t", " | ") + "s"
+                  dr.rectangle([cx, cy, cx + tw, cy + hdr], fill=(28, 30, 38))
+                  dr.text((cx + 8, cy + 9), lbl, fill=(250, 240, 210), font=font)
+              sheet.save(os.path.join(out_dir, "contact_sheet_v2.jpg"), quality=90)
+              print("Saved contact_sheet_v2.jpg with", len(tiles), "tiles")
+
+          # Hero lookdev close-ups 2x2 grid
+          if closeups:
+              closeups.sort()
+              tw, th, hdr = 540, 960, 44
+              cols = 2
+              rows = (len(closeups) + cols - 1) // cols
+              cg = Image.new("RGB", (cols * tw, rows * (th + hdr)), (18, 18, 22))
+              dr = ImageDraw.Draw(cg)
+              for i, cp in enumerate(closeups):
+                  im = Image.open(cp).convert("RGB").resize((tw, th), Image.LANCZOS)
+                  cx, cy = (i % cols) * tw, (i // cols) * (th + hdr)
+                  cg.paste(im, (cx, cy + hdr))
+                  lbl = os.path.splitext(os.path.basename(cp))[0]
+                  dr.rectangle([cx, cy, cx + tw, cy + hdr], fill=(28, 30, 38))
+                  dr.text((cx + 12, cy + 9), lbl, fill=(255, 228, 160), font=font_lg)
+              cg.save(os.path.join(out_dir, "closeups_grid_v2.jpg"), quality=92)
+              print("Saved closeups_grid_v2.jpg with", len(closeups), "closeups")
+
+          # Also include raw painted bug sprites side-by-side if present in prep-bundle
+          sp_files = sorted(glob.glob("_all_stills/prep-bundle/rick-match/stories/04-white-orchards/tex/moth_*.png")
+                            + glob.glob("_all_stills/prep-bundle/rick-match/stories/04-white-orchards/tex/beetle_*.png"))
+          sp_files = [p for p in sp_files if not p.endswith("_n.png")]
+          if sp_files:
+              tw, th, hdr = 512, 384, 38
+              cols = 2
+              rows = (len(sp_files) + cols - 1) // cols
+              sg = Image.new("RGB", (cols * tw, rows * (th + hdr)), (48, 62, 86))
+              dr = ImageDraw.Draw(sg)
+              for i, sp in enumerate(sp_files):
+                  im = Image.open(sp).convert("RGBA").resize((tw, th), Image.LANCZOS)
+                  bg = Image.new("RGBA", (tw, th), (48, 62, 86, 255))
+                  bg.alpha_composite(im)
+                  cx, cy = (i % cols) * tw, (i // cols) * (th + hdr)
+                  sg.paste(bg.convert("RGB"), (cx, cy + hdr))
+                  dr.text((cx + 10, cy + 8), os.path.basename(sp), fill=(255, 255, 255), font=font)
+              sg.save(os.path.join(out_dir, "bug_sprites_preview.jpg"), quality=90)
+          PY
+
+      - name: Upload contact sheet & hero closeups
+        uses: actions/upload-artifact@v4
+        with:
+          name: white-orchards-stills-v2
+          path: stills_out
+
   render-shards:
     needs: bake-slots
+    if: github.event.inputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
@@ -180,7 +318,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: rick-match/assets
-          key: polyhaven-wo-assets-v1
+          key: polyhaven-wo-assets-v2
 
       - name: Download prep & baked artifacts
         uses: actions/download-artifact@v4
@@ -256,6 +394,7 @@ jobs:
 
   assemble-and-qc:
     needs: render-shards
+    if: github.event.inputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -305,7 +444,7 @@ jobs:
           if [ "${{ github.event.inputs.slot_filter }}" = "all" ]; then
             python -I rick-match/stories/04-white-orchards/wo_assemble.py \
               --frames-root merged_frames \
-              --out qc_out/white_orchards_v1.mp4
+              --out qc_out/white_orchards_v2.mp4
           else
             sn="${{ github.event.inputs.slot_filter }}"
             ffmpeg -y -framerate 24 -i "merged_frames/$sn/f%04d.png" \

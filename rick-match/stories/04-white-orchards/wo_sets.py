@@ -1,8 +1,7 @@
-"""04-white-orchards: US Summer Apple Orchards, Split-Rail Boundary, Brass Clay Sprayer,
-Kaolin Coating Shader, Cartoon Orchard Moths/Beetles, Sun-Shield Macro & Rain Rinse for Blender 5.3 / Cycles.
-Follows rick-style-short world.md / SKILL.md rules: Poly Haven CC0 textures/models/HDRIs,
-inverted-hull ink on custom hero models, one hard key sun + soft fill (verified by one_shadow_check),
-cube volume haze, and zero pure black.
+"""04-white-orchards (v2): Real Poly Haven branching trees (shared-mesh instanced with textured
+kaolin clay_mix shader), real food_apple_01 fruit, hand-drawn vec/rick10 insect sprite cards
+lit live by flatshade, soft feathered spray mist, burlap sacks, real-apple sun-shield macro,
+and clean un-inked fences/foliage per rick-style-short SKILL.md rules.
 """
 import glob
 import math
@@ -11,13 +10,17 @@ import random
 import sys
 import bmesh
 import bpy
-from mathutils import Euler, Matrix, Vector, noise
+from mathutils import Euler, Matrix, Quaternion, Vector, noise
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+KIT2 = os.path.join(ROOT, "kit2")
+for _p in (ROOT, KIT2):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import props_lib as P
+import flatshade
 
 A = os.path.join(ROOT, "assets")
 TEX = os.path.join(HERE, "tex")
@@ -345,6 +348,20 @@ def flat_mat(name, col, rough=0.6, emit=0.0, metal=0.0, coat=0.0, alpha=1.0):
     return m
 
 
+def transparent_mat():
+    m = bpy.data.materials.get("_wo_transparent")
+    if m:
+        return m
+    m = bpy.data.materials.new("_wo_transparent")
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    nt.links.new(tr.outputs[0], out.inputs[0])
+    return m
+
+
 def image_mat(name, png, rough=0.58, emit=0.0, alpha=False, bump=0.0):
     m = bpy.data.materials.get(name)
     if m:
@@ -570,10 +587,9 @@ def hill_ring(name, cx, cy, r0, r1, hmax, mat, seed=1.0, seg=(160, 24), base=-0.
 _KITS = {}
 
 
-def kit(aid, height=None):
-    key = (aid, height)
-    if key in _KITS:
-        return _KITS[key]
+def kit(aid):
+    if aid in _KITS:
+        return _KITS[aid]
     paths = glob.glob(os.path.join(A, aid, "*.gltf")) + glob.glob(os.path.join(A, aid, "*.glb"))
     if not paths:
         return []
@@ -585,17 +601,17 @@ def kit(aid, height=None):
     for o in new:
         if o.type != "MESH" or len(o.data.vertices) < 12:
             continue
-        me = o.data.copy()
-        me.name = "kit_" + o.name
+        me = o.data
+        me.name = f"kit_{aid}_{o.name}"
         me.transform(o.matrix_world)
         meshes.append(me)
     for o in new:
         bpy.data.objects.remove(o, do_unlink=True)
-    _KITS[key] = meshes
+    _KITS[aid] = meshes
     return meshes
 
 
-def kit_norm(meshes, height=None, each=True):
+def kit_norm(meshes, height=None, each=True, max_r=None):
     groups = [[m] for m in meshes] if each else [meshes]
     for g in groups:
         vs = [v.co for m in g for v in m.vertices]
@@ -605,10 +621,16 @@ def kit_norm(meshes, height=None, each=True):
         z1 = max(v.z for v in vs)
         cx = sum(v.x for v in vs) / len(vs)
         cy = sum(v.y for v in vs) / len(vs)
-        k = height / max(1e-4, z1 - z0) if height else 1.0
+        kz = height / max(1e-4, z1 - z0) if height else 1.0
+        kxy = kz
+        if max_r is not None:
+            rmax = max(math.hypot(v.x - cx, v.y - cy) for v in vs) * kz
+            if rmax > max_r:
+                kxy = kz * (max_r / rmax)
         for m in g:
             for v in m.vertices:
-                v.co = Vector(((v.co.x - cx) * k, (v.co.y - cy) * k, (v.co.z - z0) * k))
+                v.co = Vector(((v.co.x - cx) * kxy, (v.co.y - cy) * kxy, (v.co.z - z0) * kz))
+            m.update()
     return meshes
 
 
@@ -633,42 +655,316 @@ def asset(aid, loc, rot_z=0.0, height=None, scale=None, parent=None):
     return root
 
 
-def trees_bg(n, region, gz, aid="island_tree_02", h=(6, 9.5), seed=2, leaf="#4f7c34"):
-    ms = kit_norm([m.copy() for m in kit(aid)], each=False)
+def _is_leaf_mat(mt):
+    if mt is None:
+        return False
+    nm = mt.name.lower()
+    if any(k in nm for k in ("lea", "foliage", "twig", "alpha")):
+        return True
+    if mt.node_tree:
+        for n in mt.node_tree.nodes:
+            if n.type == "TEX_IMAGE" and n.image and any(k in n.image.name.lower() for k in ("lea", "foliage")):
+                return True
+    return False
+
+
+def _find_diff_tex(nt):
+    bs = next((x for x in nt.nodes if x.type == "BSDF_PRINCIPLED"), None)
+    if bs and bs.inputs["Base Color"].is_linked:
+        src = bs.inputs["Base Color"].links[0].from_node
+        if src.type == "TEX_IMAGE" and src.image:
+            return bs, src
+    tex = next((x for x in nt.nodes if x.type == "TEX_IMAGE" and x.image and "diff" in x.image.name.lower()), None)
+    return bs, tex
+
+
+def _ensure_leaf_alpha(nt, bs, tex):
+    if bs and tex and not bs.inputs["Alpha"].is_linked:
+        bw = nt.nodes.new("ShaderNodeRGBToBW")
+        nt.links.new(tex.outputs["Color"], bw.inputs[0])
+        mr = nt.nodes.new("ShaderNodeMapRange")
+        mr.inputs["From Min"].default_value = 0.025
+        mr.inputs["From Max"].default_value = 0.07
+        nt.links.new(bw.outputs[0], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], bs.inputs["Alpha"])
+
+
+def _make_clay_leaf_mat_from(orig_mt, name, green_tint="#98d85a", clay_col="#f0f4f8", clay_init=0.0, glossy=False):
+    """Clone real Poly Haven leaf material so alpha cutouts, veins & normals remain sharp even when chalk-white."""
+    c = orig_mt.copy()
+    c.name = name
+    nt = c.node_tree
+    Nn = nt.nodes
+    Lk = nt.links.new
+    bs, tex = _find_diff_tex(nt)
+    if not bs or not tex:
+        return c
+    _ensure_leaf_alpha(nt, bs, tex)
+
+    # Rich summer green-tinted leaf color
+    g_mul = Nn.new("ShaderNodeMix")
+    g_mul.data_type = "RGBA"
+    g_mul.blend_type = "MULTIPLY"
+    g_mul.inputs["Factor"].default_value = 1.0
+    Lk(tex.outputs["Color"], g_mul.inputs["A"])
+    g_mul.inputs["B"].default_value = lin(green_tint)
+
+    # Luminance-preserving chalk white so veins & leaf depth survive full kaolin coating!
+    bw = Nn.new("ShaderNodeRGBToBW")
+    Lk(tex.outputs["Color"], bw.inputs[0])
+    mr = Nn.new("ShaderNodeMapRange")
+    mr.inputs["From Min"].default_value = 0.0
+    mr.inputs["From Max"].default_value = 0.55
+    mr.inputs["To Min"].default_value = 0.44
+    mr.inputs["To Max"].default_value = 1.08
+    Lk(bw.outputs[0], mr.inputs["Value"])
+    w_mul = Nn.new("ShaderNodeVectorMath")
+    w_mul.operation = "SCALE"
+    w_mul.inputs[0].default_value = lin(clay_col)[:3]
+    Lk(mr.outputs["Result"], w_mul.inputs["Scale"])
+
+    clay_mix = Nn.new("ShaderNodeMix")
+    clay_mix.name = "clay_mix"
+    clay_mix.data_type = "RGBA"
+    clay_mix.inputs[0].default_value = max(0.0, min(1.0, float(clay_init)))
+    Lk(g_mul.outputs["Result"], clay_mix.inputs[6])
+    Lk(w_mul.outputs[0], clay_mix.inputs[7])
+    Lk(clay_mix.outputs[2], bs.inputs["Base Color"])
+
+    if glossy:
+        bs.inputs["Roughness"].default_value = 0.36
+        bs.inputs["Coat Weight"].default_value = 0.38
+        bs.inputs["Coat Roughness"].default_value = 0.16
+    else:
+        bs.inputs["Roughness"].default_value = 0.68
+        bs.inputs["Coat Weight"].default_value = 0.08
+    return c
+
+
+def _make_bark_mat_from(orig_mt, name):
+    c = orig_mt.copy()
+    c.name = name
+    nt = c.node_tree
+    bs, tex = _find_diff_tex(nt)
+    if bs and tex:
+        dim = nt.nodes.new("ShaderNodeMix")
+        dim.data_type = "RGBA"
+        dim.blend_type = "MULTIPLY"
+        dim.inputs["Factor"].default_value = 1.0
+        nt.links.new(tex.outputs["Color"], dim.inputs["A"])
+        dim.inputs["B"].default_value = (0.78, 0.70, 0.62, 1.0)
+        nt.links.new(dim.outputs["Result"], bs.inputs["Base Color"])
+    return c
+
+
+_TREE_CACHE = {}
+
+
+def load_shared_tree(aid="tree_small_02", target_h=4.05, max_r=1.82):
+    """Load and normalize Poly Haven branching tree ONCE into shared mesh datablocks (zero duplicate RAM)."""
+    key = (aid, target_h, max_r)
+    if key in _TREE_CACHE:
+        return _TREE_CACHE[key]
+    raw = kit(aid)
+    if not raw and aid != "island_tree_02":
+        print(f"WARN: {aid} missing, falling back to island_tree_02", flush=True)
+        return load_shared_tree("island_tree_02", target_h=target_h, max_r=max_r)
+    if not raw:
+        return None
+    kit_norm(raw, height=target_h, each=False, max_r=max_r)
+
+    leaf_pts = []
+    info = []
+    for me in raw:
+        slots = [(_is_leaf_mat(mt), mt) for mt in me.materials]
+        has_leaf = any(flag for flag, _ in slots)
+        has_wood = any(not flag for flag, _ in slots)
+        info.append((me, slots, has_leaf, has_wood))
+        if has_leaf:
+            step = max(1, len(me.vertices) // 2500)
+            for vi in range(0, len(me.vertices), step):
+                v = me.vertices[vi].co
+                r = math.hypot(v.x, v.y)
+                if 1.45 <= v.z <= target_h * 0.88 and 0.45 <= r <= max_r * 0.96:
+                    leaf_pts.append(v.copy())
+
+    # Subsample 14 well-spaced outer canopy apple anchor points favoring camera-facing front (-Y)
+    rng = random.Random(101)
+    rng.shuffle(leaf_pts)
+    leaf_pts.sort(key=lambda p: p.y)
+    anchors = []
+    for p in leaf_pts:
+        if len(anchors) >= 14:
+            break
+        if all((p - q).length >= 0.48 for q in anchors):
+            # Pull slightly outward along XY so red apples peek clearly out of leaf clusters
+            out_dir = Vector((p.x, p.y, 0.0))
+            if out_dir.length > 0.05:
+                out_dir.normalize()
+            anchors.append(p + out_dir * 0.05)
+
+    res = dict(aid=aid, parts=info, anchors=anchors, height=target_h, max_r=max_r)
+    xs = [v.co.x for me in raw for v in me.vertices]
+    ys = [v.co.y for me in raw for v in me.vertices]
+    zs = [v.co.z for me in raw for v in me.vertices]
+    print(f"TREE LOADED {aid}: parts={len(raw)} verts={sum(len(m.vertices) for m in raw)} "
+          f"X=[{min(xs):.2f},{max(xs):.2f}] Y=[{min(ys):.2f},{max(ys):.2f}] Z=[{min(zs):.2f},{max(zs):.2f}] "
+          f"anchors={len(anchors)}", flush=True)
+    _TREE_CACHE[key] = res
+    return res
+
+
+_APPLE_CACHE = {}
+
+
+def load_shared_apple(diameter=0.145):
+    if diameter in _APPLE_CACHE:
+        return _APPLE_CACHE[diameter]
+    raw = kit("food_apple_01")
+    if raw:
+        kit_norm(raw, height=diameter, each=False)
+        me = raw[0]
+        # Shift pivot to center of apple
+        zs = [v.co.z for v in me.vertices]
+        cz = (min(zs) + max(zs)) / 2.0
+        for v in me.vertices:
+            v.co.z -= cz
+        me.update()
+        _APPLE_CACHE[diameter] = me
+        return me
+    # Fallback: dimpled lathe apple (never a smooth sphere!)
+    bm = bmesh.new()
+    seg, rings = 20, 14
+    verts = []
+    for j in range(rings + 1):
+        t = j / rings
+        th = t * math.pi
+        rad = diameter * 0.52 * (math.sin(th) ** 0.78) * (1.0 + 0.14 * math.sin(th * 2.0 - 0.5))
+        zz = -diameter * 0.44 * math.cos(th)
+        if j <= 2:
+            zz += diameter * 0.08 * (1.0 - j / 2.0)
+        if j >= rings - 2:
+            zz -= diameter * 0.11 * (1.0 - (rings - j) / 2.0)
+        row = []
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            row.append(bm.verts.new((rad * math.cos(a), rad * math.sin(a), zz)))
+        verts.append(row)
+    for j in range(rings):
+        for i in range(seg):
+            ni = (i + 1) % seg
+            bm.faces.new((verts[j][i], verts[j][ni], verts[j + 1][ni], verts[j + 1][i]))
+    me = bpy.data.meshes.new(f"apple_lathe_{diameter:.3f}")
+    bm.to_mesh(me)
+    bm.free()
+    for p in me.polygons:
+        p.use_smooth = True
+    _APPLE_CACHE[diameter] = me
+    return me
+
+
+def make_apple_coat_mat(name, orig_mt=None, red_col="#c9241e", green_col="#76a638", clay_col="#f2f5f8",
+                        clay_init=0.0, blistered=False, gloss=0.45):
+    if orig_mt and not blistered:
+        m = orig_mt.copy()
+        m.name = name
+        nt = m.node_tree
+        Nn = nt.nodes
+        Lk = nt.links.new
+        bs, tex = _find_diff_tex(nt)
+        if bs and tex:
+            bs.inputs["Roughness"].default_value = 0.24 if gloss > 0.4 else 0.34
+            bs.inputs["Coat Weight"].default_value = gloss
+            bs.inputs["Coat Roughness"].default_value = 0.12
+            # Subtle rich crimson boost
+            hs = Nn.new("ShaderNodeHueSaturation")
+            hs.inputs["Saturation"].default_value = 1.24
+            hs.inputs["Value"].default_value = 1.06
+            Lk(tex.outputs["Color"], hs.inputs["Color"])
+            clay_mix = Nn.new("ShaderNodeMix")
+            clay_mix.name = "clay_mix"
+            clay_mix.data_type = "RGBA"
+            clay_mix.inputs[0].default_value = max(0.0, min(1.0, float(clay_init)))
+            Lk(hs.outputs["Color"], clay_mix.inputs[6])
+            clay_mix.inputs[7].default_value = lin(clay_col)
+            Lk(clay_mix.outputs[2], bs.inputs["Base Color"])
+            return m
+
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    N = nt.nodes
+    L = nt.links.new
+    bs = N["Principled BSDF"]
+    bs.inputs["Roughness"].default_value = 0.42 if blistered else 0.26
+    bs.inputs["Coat Weight"].default_value = 0.14 if blistered else gloss
+    bs.inputs["Coat Roughness"].default_value = 0.18 if blistered else 0.12
+
+    tc = N.new("ShaderNodeTexCoord")
+    nz = N.new("ShaderNodeTexNoise")
+    nz.inputs["Scale"].default_value = 12.0 if blistered else 3.8
+    nz.inputs["Detail"].default_value = 6.0 if blistered else 3.0
+    L(tc.outputs["Object"], nz.inputs["Vector"])
+
+    cr = N.new("ShaderNodeValToRGB")
+    if blistered:
+        cr.color_ramp.elements[0].position = 0.30
+        cr.color_ramp.elements[0].color = lin("#4a2d18")
+        cr.color_ramp.elements[1].position = 0.68
+        cr.color_ramp.elements[1].color = lin("#c46224")
+        L(nz.outputs["Fac"], cr.inputs[0])
+        bp = N.new("ShaderNodeBump")
+        bp.inputs["Strength"].default_value = 0.38
+        bp.inputs["Distance"].default_value = 0.008
+        L(nz.outputs["Fac"], bp.inputs["Height"])
+        L(bp.outputs[0], bs.inputs["Normal"])
+    else:
+        cr.color_ramp.elements[0].position = 0.25
+        cr.color_ramp.elements[0].color = lin(green_col)
+        cr.color_ramp.elements[1].position = 0.65
+        cr.color_ramp.elements[1].color = lin(red_col)
+        sx = N.new("ShaderNodeSeparateXYZ")
+        L(tc.outputs["Generated"], sx.inputs[0])
+        L(sx.outputs["Z"], cr.inputs[0])
+
+    clay_mix = N.new("ShaderNodeMix")
+    clay_mix.name = "clay_mix"
+    clay_mix.data_type = "RGBA"
+    clay_mix.inputs[0].default_value = max(0.0, min(1.0, float(clay_init)))
+    L(cr.outputs["Color"], clay_mix.inputs[6])
+    clay_mix.inputs[7].default_value = lin(clay_col)
+    L(clay_mix.outputs[2], bs.inputs["Base Color"])
+    return m
+
+
+def trees_bg(n, region, gz, aid="island_tree_02", h=(6.5, 9.5), seed=2, leaf="#4f7c34"):
+    """Shared-mesh instanced Poly Haven background woodland border."""
+    ms = kit(aid)
     if not ms:
         return []
-    for mm in ms:
-        for i, mt in enumerate(mm.materials):
-            if mt is None:
-                continue
-            c = mt.copy()
-            mm.materials[i] = c
-            nt = c.node_tree
-            Nn = nt.nodes
-            bs = next((x for x in Nn if x.type == "BSDF_PRINCIPLED"), None)
-            tex = next((x for x in Nn if x.type == "TEX_IMAGE" and x.image and "diff" in x.image.name.lower()), None)
-            if not bs or not tex:
-                continue
-            dim = Nn.new("ShaderNodeMix")
-            dim.data_type = "RGBA"
-            dim.blend_type = "MULTIPLY"
-            dim.inputs["Factor"].default_value = 1.0
-            nt.links.new(tex.outputs["Color"], dim.inputs["A"])
-            nt.links.new(dim.outputs["Result"], bs.inputs["Base Color"])
-            if "lea" in c.name.lower():
-                dim.inputs["B"].default_value = lin(leaf)
-                bw = Nn.new("ShaderNodeRGBToBW")
-                nt.links.new(tex.outputs["Color"], bw.inputs[0])
-                mr = Nn.new("ShaderNodeMapRange")
-                mr.inputs["From Min"].default_value = 0.025
-                mr.inputs["From Max"].default_value = 0.07
-                nt.links.new(bw.outputs[0], mr.inputs["Value"])
-                nt.links.new(mr.outputs["Result"], bs.inputs["Alpha"])
-            else:
-                dim.inputs["B"].default_value = (0.68, 0.62, 0.56, 1)
-    ht = max(v.co.z for m in ms for v in m.vertices)
+    # Normalize a copy-free height scale factor from cached vertices
+    zs = [v.co.z for m in ms for v in m.vertices]
+    z0 = min(zs)
+    ht = max(1e-4, max(zs) - z0)
     rng = random.Random(seed)
     out = []
+    # Prepare one shared material override per material slot
+    slot_mats = {}
+    for mm in ms:
+        mats = []
+        for mt in mm.materials:
+            if mt is None:
+                mats.append(None)
+                continue
+            if mt.name not in slot_mats:
+                if _is_leaf_mat(mt):
+                    slot_mats[mt.name] = _make_clay_leaf_mat_from(mt, f"bg_{aid}_{mt.name}", green_tint=leaf, clay_init=0.0)
+                else:
+                    slot_mats[mt.name] = _make_bark_mat_from(mt, f"bg_{aid}_{mt.name}")
+            mats.append(slot_mats[mt.name])
+        mm_id = mm.name
+        slot_mats[mm_id] = mats
+
     tries = 0
     while len(out) < n and tries < n * 30:
         tries += 1
@@ -676,11 +972,16 @@ def trees_bg(n, region, gz, aid="island_tree_02", h=(6, 9.5), seed=2, leaf="#4f7
         if p is None:
             continue
         s = rng.uniform(*h) / ht
-        par = empty("bg_tree", (p[0], p[1], gz(p[0], p[1]) - 0.1))
+        par = empty("bg_tree", (p[0], p[1], gz(p[0], p[1]) - 0.1 - z0 * s))
         par.rotation_euler = (0, 0, rng.uniform(0, 6.28))
         par.scale = (s, s, s)
         for mm in ms:
-            put(mm, (0, 0, 0), 0, 1.0, "bg_tree_m").parent = par
+            o = put(mm, (0, 0, 0), 0, 1.0, "bg_tree_m")
+            o.parent = par
+            for idx, mt in enumerate(slot_mats[mm.name]):
+                if mt is not None:
+                    o.material_slots[idx].link = "OBJECT"
+                    o.material_slots[idx].material = mt
         out.append(par)
     return out
 
@@ -689,241 +990,161 @@ def grass_scatter(n, region, gz, tint=("#345a1e", "#5b8e30", "#9bc448"), h=(0.24
     gd = os.path.join(A, "grass_medium_01", "textures")
     if not os.path.exists(gd):
         return
-    m = bpy.data.materials.new("grass_wo")
-    m.use_nodes = True
-    nt = m.node_tree
-    N = nt.nodes
-    Lk = nt.links.new
-    bs = N["Principled BSDF"]
-    bs.inputs["Roughness"].default_value = 0.72
-    tc = N.new("ShaderNodeTexCoord")
-    sx = N.new("ShaderNodeSeparateXYZ")
-    Lk(tc.outputs["Generated"], sx.inputs[0])
-    ramp = N.new("ShaderNodeValToRGB")
-    ce = ramp.color_ramp.elements
-    ce[0].position = 0.0
-    ce[0].color = lin(tint[0])
-    ce[1].position = 1.0
-    ce[1].color = lin(tint[2])
-    e = ce.new(0.45)
-    e.color = lin(tint[1])
-    Lk(sx.outputs["Z"], ramp.inputs[0])
-    Lk(ramp.outputs["Color"], bs.inputs["Base Color"])
-    ms = kit_norm([mm.copy() for mm in kit("grass_medium_01")])
-    for mm in ms:
-        mm.materials.clear()
-        mm.materials.append(m)
+    m = bpy.data.materials.get("grass_wo")
+    if not m:
+        m = bpy.data.materials.new("grass_wo")
+        m.use_nodes = True
+        nt = m.node_tree
+        N = nt.nodes
+        Lk = nt.links.new
+        bs = N["Principled BSDF"]
+        bs.inputs["Roughness"].default_value = 0.72
+        tc = N.new("ShaderNodeTexCoord")
+        sx = N.new("ShaderNodeSeparateXYZ")
+        Lk(tc.outputs["Generated"], sx.inputs[0])
+        ramp = N.new("ShaderNodeValToRGB")
+        ce = ramp.color_ramp.elements
+        ce[0].position = 0.0
+        ce[0].color = lin(tint[0])
+        ce[1].position = 1.0
+        ce[1].color = lin(tint[2])
+        e = ce.new(0.45)
+        e.color = lin(tint[1])
+        Lk(sx.outputs["Z"], ramp.inputs[0])
+        Lk(ramp.outputs["Color"], bs.inputs["Base Color"])
+    ms = kit("grass_medium_01")
+    if not ms:
+        return
+    zs = [v.co.z for mm in ms for v in mm.vertices]
+    ht = max(1e-4, max(zs) - min(zs))
     rng = random.Random(seed)
     out = []
     for _ in range(n):
         p = region(rng)
-        if p is None or not ms:
+        if p is None:
             continue
         me = rng.choice(ms)
-        ht = max(v.co.z for v in me.vertices) or 0.4
         o = put(me, (p[0], p[1], gz(p[0], p[1]) - 0.02), rng.uniform(0, 6.28), rng.uniform(*h) / ht, "grass_wo", shadow=False)
+        for idx in range(len(o.material_slots)):
+            o.material_slots[idx].link = "OBJECT"
+            o.material_slots[idx].material = m
         out.append(o)
     return out
 
 
+def shrub_scatter(n, region, gz, aid="shrub_04", h=(0.28, 0.50), seed=31):
+    ms = kit(aid)
+    if not ms:
+        return []
+    z0 = min(v.co.z for mm in ms for v in mm.vertices)
+    ht = max(1e-4, max(v.co.z for mm in ms for v in mm.vertices) - z0)
+    slot_mats = {}
+    for mm in ms:
+        for mt in mm.materials:
+            if mt and mt.name not in slot_mats:
+                slot_mats[mt.name] = _make_clay_leaf_mat_from(mt, f"sh_{mt.name}", green_tint="#7ebc48", clay_init=0.0) if _is_leaf_mat(mt) else mt
+    rng = random.Random(seed)
+    out = []
+    for _ in range(n):
+        p = region(rng)
+        if p is None:
+            continue
+        s = rng.uniform(*h) / ht
+        par = empty("shrub_clump", (p[0], p[1], gz(p[0], p[1]) - 0.02 - z0 * s))
+        par.rotation_euler = (0, 0, rng.uniform(0, 6.28))
+        par.scale = (s, s, s)
+        for mm in ms:
+            o = put(mm, (0, 0, 0), 0, 1.0, "shrub_m", shadow=True)
+            o.parent = par
+            for idx, mt in enumerate(mm.materials):
+                if mt and mt.name in slot_mats:
+                    o.material_slots[idx].link = "OBJECT"
+                    o.material_slots[idx].material = slot_mats[mt.name]
+        out.append(par)
+    return out
+
+
 # ==============================================================================
-# CUSTOM ORCHARD ARCHITECTURE, CLAY COATING SHADERS & HERO PROPS
+# REAL POLY HAVEN ORCHARD APPLE TREE, CLAY MIX, SPRITES & HERO PROPS
 # ==============================================================================
-def make_clay_leaf_mat(name, base_col="#4c8c30", clay_col="#eef1f5", glossy=False):
-    """Canopy material whose clay_mix input (0=summer green, 1=chalk clay white) animates smoothly live."""
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    nt = m.node_tree
-    N = nt.nodes
-    L = nt.links.new
-    bs = N["Principled BSDF"]
-    bs.inputs["Roughness"].default_value = 0.38 if glossy else 0.78
-    bs.inputs["Coat Weight"].default_value = 0.42 if glossy else 0.0
-    bs.inputs["Sheen Weight"].default_value = 0.25
-
-    nz = N.new("ShaderNodeTexNoise")
-    nz.inputs["Scale"].default_value = 3.2
-    nz.inputs["Detail"].default_value = 2.0
-    tc = N.new("ShaderNodeTexCoord")
-    L(tc.outputs["Object"], nz.inputs["Vector"])
-
-    # Slight natural light/dark green mottling
-    var_mix = N.new("ShaderNodeMix")
-    var_mix.data_type = "RGBA"
-    var_mix.inputs[6].default_value = lin(base_col)
-    c_dk = tuple(c * 0.72 for c in lin(base_col)[:3]) + (1.0,)
-    var_mix.inputs[7].default_value = c_dk
-    L(nz.outputs["Fac"], var_mix.inputs[0])
-
-    # Clay coating mix node (animated via node input value!)
-    clay_mix = N.new("ShaderNodeMix")
-    clay_mix.name = "clay_mix"
-    clay_mix.data_type = "RGBA"
-    clay_mix.inputs[0].default_value = 0.0
-    L(var_mix.outputs[2], clay_mix.inputs[6])
-    clay_mix.inputs[7].default_value = lin(clay_col)
-    L(clay_mix.outputs[2], bs.inputs["Base Color"])
-    return m
-
-
-def make_apple_coat_mat(name, red_col="#c92622", green_col="#76a638", clay_col="#f2f4f7", gloss=0.45):
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    nt = m.node_tree
-    N = nt.nodes
-    L = nt.links.new
-    bs = N["Principled BSDF"]
-    bs.inputs["Roughness"].default_value = 0.28
-    bs.inputs["Coat Weight"].default_value = gloss
-    bs.inputs["Coat Roughness"].default_value = 0.14
-
-    tc = N.new("ShaderNodeTexCoord")
-    sx = N.new("ShaderNodeSeparateXYZ")
-    L(tc.outputs["Generated"], sx.inputs[0])
-    cr = N.new("ShaderNodeValToRGB")
-    cr.color_ramp.elements[0].position = 0.25
-    cr.color_ramp.elements[0].color = lin(green_col)
-    cr.color_ramp.elements[1].position = 0.65
-    cr.color_ramp.elements[1].color = lin(red_col)
-    L(sx.outputs["Z"], cr.inputs[0])
-
-    clay_mix = N.new("ShaderNodeMix")
-    clay_mix.name = "clay_mix"
-    clay_mix.data_type = "RGBA"
-    clay_mix.inputs[0].default_value = 0.0
-    L(cr.outputs["Color"], clay_mix.inputs[6])
-    clay_mix.inputs[7].default_value = lin(clay_col)
-    L(clay_mix.outputs[2], bs.inputs["Base Color"])
-    return m
-
-
-def _create_lobe_mesh(name, lobes):
-    bm = bmesh.new()
-    for (cx, cy, cz, rx, ry, rz) in lobes:
-        m = Matrix.Translation((cx, cy, cz)) @ Matrix.Diagonal((rx, ry, rz, 1.0))
-        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0, matrix=m)
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me)
-    bm.free()
-    for p in me.polygons:
-        p.use_smooth = True
-    return me
-
-
-def build_apple_tree(name, loc, state="green", clay_init=0.0, scale=1.0, seed=1):
-    """Clean-toon orchard apple tree with Poly Haven pine_bark trunk + articulated forks +
-    clay-mix canopy + apples (green, white, blistered, or bare stripped twigs).
+def build_apple_tree(name, loc, state="green", clay_init=0.0, scale=1.0, seed=1, aid="tree_small_02"):
+    """Real Poly Haven CC0 branching tree (shared-mesh instanced, ZERO ink hull!) with textured
+    clay_mix leaves + hung food_apple_01 orchard apples.
+    state: 'green' | 'white' | 'blistered' | 'rinsed' | 'bare'
     """
     rng = random.Random(seed)
     root = empty(name, loc)
+    root.rotation_euler = (0, 0, rng.uniform(-0.35, 0.35))
     root.scale = (scale, scale, scale)
 
-    bark_mat = P.tex_mat(f"{name}_bark", "pine_bark", "#6b4c35", contrast=0.65, size=0.6, rough=0.88, bump=0.45)
+    tdata = load_shared_tree(aid=aid, target_h=4.05, max_r=1.82)
+    if tdata is None:
+        return dict(root=root, leaf_mat=None, apple_mat=None, apples=[])
 
-    # Trunk + 4 upturned Y-limbs built cleanly as tapered polygons
-    bm = bmesh.new()
-    def add_limb(p0, p1, r0, r1, seg=8):
-        d = Vector(p1) - Vector(p0)
-        q = d.to_track_quat("Z", "Y").to_matrix().to_4x4()
-        ring0, ring1 = [], []
-        for k in range(seg):
-            a = 2 * math.pi * k / seg
-            v0 = Vector(p0) + (q @ Vector((r0 * math.cos(a), r0 * math.sin(a), 0)))
-            v1 = Vector(p1) + (q @ Vector((r1 * math.cos(a), r1 * math.sin(a), 0)))
-            ring0.append(bm.verts.new(v0))
-            ring1.append(bm.verts.new(v1))
-        for k in range(seg):
-            nk = (k + 1) % seg
-            bm.faces.new((ring0[k], ring0[nk], ring1[nk], ring1[k]))
-        bm.faces.new(ring1)
-
-    add_limb((0, 0, -0.08), (0.04, 0.02, 1.48), 0.24, 0.16)
-    branches = [
-        ((0.02, 0.0, 1.32), (0.85, 0.35, 2.35), 0.12, 0.055),
-        ((0.02, 0.0, 1.35), (-0.82, 0.28, 2.38), 0.12, 0.055),
-        ((0.03, 0.02, 1.38), (0.18, -0.82, 2.42), 0.11, 0.05),
-        ((0.03, 0.02, 1.42), (-0.12, 0.78, 2.45), 0.11, 0.05),
-    ]
-    for p0, p1, r0, r1 in branches:
-        add_limb(p0, p1, r0, r1)
-        if state == "bare":
-            # Chewed dry skeletal twigs
-            tip = Vector(p1)
-            add_limb(tip, tip + Vector((rng.uniform(-0.4, 0.4), rng.uniform(-0.4, 0.4), 0.55)), 0.045, 0.015, seg=6)
-    me_tr = bpy.data.meshes.new(name + "_trunk")
-    bm.to_mesh(me_tr)
-    bm.free()
-    for p in me_tr.polygons:
-        p.use_smooth = True
-    me_tr.materials.append(bark_mat)
-    tr_o = link(bpy.data.objects.new(name + "_trunk", me_tr))
-    tr_o.parent = root
-    add_ink(tr_o, 0.018)
-
-    canopy_obj = None
     leaf_mat = None
+    bark_mats = {}
+    tr_mat = transparent_mat()
+    glossy = (state == "rinsed")
+
+    for me, slots, has_leaf, has_wood in tdata["parts"]:
+        # Pure leaf mesh completely hidden for bare chewed trees!
+        if state == "bare" and has_leaf and not has_wood:
+            continue
+        o = link(bpy.data.objects.new(f"{name}_{me.name}", me))
+        o.parent = root
+        o.visible_shadow = True
+        for idx, (is_leaf, orig_mt) in enumerate(slots):
+            if orig_mt is None:
+                continue
+            o.material_slots[idx].link = "OBJECT"
+            if is_leaf:
+                if state == "bare":
+                    o.material_slots[idx].material = tr_mat
+                else:
+                    if leaf_mat is None:
+                        leaf_mat = _make_clay_leaf_mat_from(
+                            orig_mt, f"{name}_leaf_m",
+                            green_tint="#98d85a", clay_col="#f0f4f8",
+                            clay_init=clay_init, glossy=glossy,
+                        )
+                    o.material_slots[idx].material = leaf_mat
+            else:
+                if orig_mt.name not in bark_mats:
+                    bark_mats[orig_mt.name] = _make_bark_mat_from(orig_mt, f"{name}_bk_{orig_mt.name}")
+                o.material_slots[idx].material = bark_mats[orig_mt.name]
+
     apple_mat = None
     apples = []
-
-    if state != "bare":
-        glossy = (state == "rinsed")
-        leaf_mat = make_clay_leaf_mat(f"{name}_leaf_m", "#4e8f30", "#eff2f6", glossy=glossy)
-        leaf_mat.node_tree.nodes["clay_mix"].inputs[0].default_value = clay_init
-        lobes = [
-            (0.0, 0.0, 2.75, 1.15, 1.05, 0.85),
-            (0.88, 0.22, 2.42, 0.78, 0.74, 0.64),
-            (-0.86, 0.18, 2.46, 0.78, 0.72, 0.64),
-            (0.14, -0.84, 2.48, 0.74, 0.76, 0.62),
-            (-0.10, 0.80, 2.52, 0.76, 0.74, 0.62),
-            (0.0, 0.05, 3.32, 0.72, 0.68, 0.58),
-        ]
-        me_cn = _create_lobe_mesh(name + "_canopy", lobes)
-        me_cn.materials.append(leaf_mat)
-        canopy_obj = link(bpy.data.objects.new(name + "_canopy", me_cn))
-        canopy_obj.parent = root
-        add_ink(canopy_obj, 0.022)
-
     if state in ("green", "white", "blistered", "rinsed"):
-        if state == "blistered":
-            apple_mat = make_apple_coat_mat(f"{name}_ap_m", red_col="#8c5424", green_col="#4a4022", gloss=0.12)
-        else:
-            apple_mat = make_apple_coat_mat(f"{name}_ap_m", red_col="#cf2420", green_col="#76a83a", gloss=0.55 if state == "rinsed" else 0.35)
-        apple_mat.node_tree.nodes["clay_mix"].inputs[0].default_value = clay_init
-
-        ap_bm = bmesh.new()
-        bmesh.ops.create_uvsphere(ap_bm, u_segments=14, v_segments=10, radius=0.115)
-        ap_me = bpy.data.meshes.new(name + "_ap_mesh")
-        ap_bm.to_mesh(ap_me)
-        ap_bm.free()
-        for p in ap_me.polygons:
-            p.use_smooth = True
-        ap_me.materials.append(apple_mat)
-
-        spots = [
-            (0.86, -0.45, 2.15), (-0.82, -0.48, 2.18), (0.35, -0.92, 2.28),
-            (-0.42, -0.88, 2.34), (0.98, 0.10, 2.38), (-0.96, 0.14, 2.32),
-            (0.05, -0.96, 2.65), (0.62, -0.68, 2.75), (-0.58, -0.70, 2.78),
-            (0.45, 0.72, 2.44), (-0.48, 0.68, 2.48), (0.12, -0.58, 3.12),
-        ]
-        for k, sp in enumerate(spots):
+        ap_me = load_shared_apple(0.145)
+        orig_ap_mt = ap_me.materials[0] if len(ap_me.materials) else None
+        apple_mat = make_apple_coat_mat(
+            f"{name}_ap_m", orig_mt=orig_ap_mt,
+            clay_init=clay_init * 0.94,
+            blistered=(state == "blistered"),
+            gloss=0.58 if state == "rinsed" else 0.40,
+        )
+        for k, sp in enumerate(tdata["anchors"]):
             ao = link(bpy.data.objects.new(f"{name}_ap_{k}", ap_me))
             ao.parent = root
-            ao.location = sp
-            sc_ = rng.uniform(0.88, 1.15)
-            ao.scale = (sc_, sc_, sc_ * 0.94)
-            add_ink(ao, 0.008)
+            ao.location = sp + Vector((rng.uniform(-0.04, 0.04), rng.uniform(-0.04, 0.04), rng.uniform(-0.05, 0.05)))
+            ao.rotation_euler = (rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2), rng.uniform(0, 6.28))
+            sc_ = rng.uniform(0.88, 1.18)
+            ao.scale = (sc_, sc_, sc_)
+            for idx in range(len(ao.material_slots)):
+                ao.material_slots[idx].link = "OBJECT"
+                ao.material_slots[idx].material = apple_mat
             apples.append(ao)
 
-    return dict(root=root, trunk=tr_o, canopy=canopy_obj, leaf_mat=leaf_mat, apple_mat=apple_mat, apples=apples)
+    return dict(root=root, leaf_mat=leaf_mat, apple_mat=apple_mat, apples=apples)
 
 
 def set_tree_clay(tree, amt):
-    """Set static chalk clay mix on both tree canopy and apples."""
     val = max(0.0, min(1.0, float(amt)))
-    if tree.get("leaf_mat"):
+    if tree.get("leaf_mat") and tree["leaf_mat"].node_tree.nodes.get("clay_mix"):
         tree["leaf_mat"].node_tree.nodes["clay_mix"].inputs[0].default_value = val
-    if tree.get("apple_mat"):
-        tree["apple_mat"].node_tree.nodes["clay_mix"].inputs[0].default_value = val * 0.95
+    if tree.get("apple_mat") and tree["apple_mat"].node_tree.nodes.get("clay_mix"):
+        tree["apple_mat"].node_tree.nodes["clay_mix"].inputs[0].default_value = val * 0.94
 
 
 def key_tree_clay(tree, frame_vals):
@@ -932,16 +1153,49 @@ def key_tree_clay(tree, frame_vals):
         mat = tree.get(mat_key)
         if not mat or not mat.node_tree:
             continue
-        sock = mat.node_tree.nodes["clay_mix"].inputs[0]
-        mul = 1.0 if mat_key == "leaf_mat" else 0.95
+        nd = mat.node_tree.nodes.get("clay_mix")
+        if nd is None:
+            continue
+        sock = nd.inputs[0]
+        mul = 1.0 if mat_key == "leaf_mat" else 0.94
         for f, val in frame_vals:
             sock.default_value = max(0.0, min(1.0, float(val) * mul))
             sock.keyframe_insert("default_value", frame=int(f))
 
 
+def fill_apple_basket(loc, basket_h=0.46, n=11, seed=7):
+    """Pile realistic Poly Haven red apples cleanly inside wicker_basket_01."""
+    rng = random.Random(seed)
+    root = empty("basket_apples", loc)
+    ap_me = load_shared_apple(0.115)
+    orig_ap_mt = ap_me.materials[0] if len(ap_me.materials) else None
+    ap_mat = make_apple_coat_mat("basket_ap_m", orig_mt=orig_ap_mt, clay_init=0.0, gloss=0.62)
+    # Basket opens around z = basket_h * 0.45 .. basket_h * 1.15
+    spots = [
+        (0.0, 0.0, basket_h * 0.92),
+        (0.11, 0.04, basket_h * 0.78), (-0.11, 0.03, basket_h * 0.79),
+        (0.04, -0.09, basket_h * 0.80), (-0.05, 0.09, basket_h * 0.78),
+        (0.14, -0.05, basket_h * 0.68), (-0.14, -0.06, basket_h * 0.69),
+        (0.09, 0.09, basket_h * 0.67), (-0.08, -0.08, basket_h * 0.70),
+        (0.02, 0.02, basket_h * 1.04), (-0.04, -0.02, basket_h * 0.98),
+    ]
+    for k, sp in enumerate(spots[:n]):
+        ao = link(bpy.data.objects.new(f"b_ap_{k}", ap_me))
+        ao.parent = root
+        ao.location = sp
+        ao.rotation_euler = (rng.uniform(-0.3, 0.3), rng.uniform(-0.3, 0.3), rng.uniform(0, 6.28))
+        sc_ = rng.uniform(0.92, 1.14)
+        ao.scale = (sc_, sc_, sc_)
+        for idx in range(len(ao.material_slots)):
+            ao.material_slots[idx].link = "OBJECT"
+            ao.material_slots[idx].material = ap_mat
+    return root
+
+
 def build_fence(name, p0, p1, posts=12, z0=0.0):
+    """Natural weathered split-rail fence (NO ink hull per SKILL.md!)."""
     root = empty(name, (0, 0, z0))
-    wood_mat = P.tex_mat(f"{name}_wood", "rough_wood", "#dcd4c4", contrast=0.7, size=0.8, rough=0.85, bump=0.35)
+    wood_mat = P.tex_mat(f"{name}_wood", "rough_wood", "#cfc4b2", contrast=0.72, size=0.8, rough=0.86, bump=0.40)
     a, b = Vector(p0), Vector(p1)
     d = b - a
     L = d.length
@@ -951,12 +1205,12 @@ def build_fence(name, p0, p1, posts=12, z0=0.0):
     for i in range(posts + 1):
         u = i / posts
         px, py = a.x + d.x * u, a.y + d.y * u
-        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((px, py, 0.62)) @ Matrix.Diagonal((0.11, 0.11, 1.28, 1.0)))
-    for rz in (0.45, 0.96):
+        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((px, py, 0.60)) @ Matrix.Diagonal((0.10, 0.10, 1.24, 1.0)))
+    for rz in (0.44, 0.94):
         cx, cy = (a.x + b.x) / 2, (a.y + b.y) / 2
         bmesh.ops.create_cube(
             bm, size=1.0,
-            matrix=Matrix.Translation((cx, cy, rz)) @ Matrix.Rotation(ang, 4, "Z") @ Matrix.Diagonal((L, 0.055, 0.11, 1.0))
+            matrix=Matrix.Translation((cx, cy, rz)) @ Matrix.Rotation(ang, 4, "Z") @ Matrix.Diagonal((L, 0.052, 0.10, 1.0))
         )
     me = bpy.data.meshes.new(name + "_mesh")
     bm.to_mesh(me)
@@ -964,60 +1218,102 @@ def build_fence(name, p0, p1, posts=12, z0=0.0):
     me.materials.append(wood_mat)
     fo = link(bpy.data.objects.new(name + "_rails", me))
     fo.parent = root
-    add_ink(fo, 0.014)
     return root
 
 
-def build_sprayer_rig(name, loc=(-2.2, 6.2, 0.0)):
-    """Wheeled barrel tank + coiled hose + brass spray wand + billowing chalk-white mist plume."""
+def _make_soft_mist_mat(name):
+    """Feathered translucent pressurized clay aerosol mist — edges vanish smoothly with zero hard ball silhouettes!"""
+    m = bpy.data.materials.get(name)
+    if m:
+        return m
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    N = nt.nodes
+    L = nt.links.new
+    N.clear()
+    out = N.new("ShaderNodeOutputMaterial")
+    tr = N.new("ShaderNodeBsdfTransparent")
+    bs = N.new("ShaderNodeBsdfPrincipled")
+    bs.inputs["Base Color"].default_value = lin("#f6f8fb")
+    bs.inputs["Roughness"].default_value = 0.92
+    bs.inputs["Emission Color"].default_value = lin("#eef3f9")
+    bs.inputs["Emission Strength"].default_value = 0.25
+
+    lw = N.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.45
+    inv = N.new("ShaderNodeValToRGB")
+    inv.color_ramp.elements[0].position = 0.0
+    inv.color_ramp.elements[0].color = (0.46, 0.46, 0.46, 1.0)
+    inv.color_ramp.elements[1].position = 0.68
+    inv.color_ramp.elements[1].color = (0.0, 0.0, 0.0, 1.0)
+    L(lw.outputs["Facing"], inv.inputs[0])
+
+    tc = N.new("ShaderNodeTexCoord")
+    nz = N.new("ShaderNodeTexNoise")
+    nz.inputs["Scale"].default_value = 3.8
+    nz.inputs["Detail"].default_value = 4.0
+    L(tc.outputs["Object"], nz.inputs["Vector"])
+    mul = N.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    L(inv.outputs["Color"], mul.inputs[0])
+    L(nz.outputs["Fac"], mul.inputs[1])
+
+    mx = N.new("ShaderNodeMixShader")
+    L(mul.outputs["Value"], mx.inputs[0])
+    L(tr.outputs[0], mx.inputs[1])
+    L(bs.outputs[0], mx.inputs[2])
+    L(mx.outputs[0], out.inputs[0])
+    return m
+
+
+def build_sprayer_rig(name, loc=(-2.75, 5.55, 0.0)):
+    """Wheeled barrel tank + iron hoops + brass spray wand + soft feathered aerosol mist plumes."""
     root = empty(name, loc)
     wood_mat = P.tex_mat(f"{name}_tank_w", "weathered_planks", "#8c5c34", contrast=0.75, size=0.6, rough=0.82, bump=0.35)
     brass_mat = flat_mat(f"{name}_brass", "#d4a438", rough=0.28, metal=0.85)
     iron_mat = flat_mat(f"{name}_iron", "#26282e", rough=0.45, metal=0.78)
-    clay_mat = flat_mat(f"{name}_clay_liq", "#f4f6f8", rough=0.65, emit=0.08)
+    clay_mat = flat_mat(f"{name}_clay_liq", "#f4f6f8", rough=0.65, emit=0.06)
 
-    # Tank barrel on low hand-cart frame
-    bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.42, depth=0.92, location=(0, 0, 0.66))
+    bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.38, depth=0.86, location=(0, 0, 0.62))
     tank = bpy.context.active_object
     tank.name = f"{name}_tank"
     tank.data.materials.append(wood_mat)
     tank.parent = root
-    add_ink(tank, 0.015)
+    add_ink(tank, 0.012)
 
-    for hz in (0.34, 0.96):
-        bpy.ops.mesh.primitive_torus_add(major_radius=0.43, minor_radius=0.02, location=(0, 0, hz))
+    for hz in (0.32, 0.90):
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.39, minor_radius=0.018, location=(0, 0, hz))
         hoop = bpy.context.active_object
         hoop.data.materials.append(iron_mat)
         hoop.parent = root
 
-    for wx in (-0.48, 0.48):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.28, depth=0.08, location=(wx, 0, 0.28))
+    for wx in (-0.44, 0.44):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.26, depth=0.07, location=(wx, 0, 0.26))
         wh = bpy.context.active_object
         wh.rotation_euler = (0, math.pi / 2, 0)
         wh.data.materials.append(wood_mat)
         wh.parent = root
-        add_ink(wh, 0.012)
+        add_ink(wh, 0.010)
 
-    # Top lid & clay white spill rim
-    bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.35, depth=0.05, location=(0, 0, 1.12))
+    bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.32, depth=0.04, location=(0, 0, 1.05))
     liq = bpy.context.active_object
     liq.data.materials.append(clay_mat)
     liq.parent = root
 
-    # Brass wand pivot (moved dynamically by bake script!)
-    wand = empty(f"{name}_wand", (0.5, -0.3, 1.05), parent=root)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.025, depth=1.05, location=(0, 0.52, 0))
+    # Brass wand pivot aimed from farmer toward West orchard trees
+    wand = empty(f"{name}_wand", (0.45, -0.15, 1.15), parent=root)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.022, depth=1.08, location=(0, 0.54, 0))
     barrel = bpy.context.active_object
     barrel.rotation_euler = (math.pi / 2, 0, 0)
     barrel.data.materials.append(brass_mat)
     barrel.parent = wand
-    add_ink(barrel, 0.008)
+    add_ink(barrel, 0.007)
 
-    # 16 billowing white mist spray puffs along wand stream
-    mist_m = flat_mat(f"{name}_mist", "#f6f8fa", rough=0.88, emit=0.14)
+    mist_m = _make_soft_mist_mat(f"{name}_mist_soft")
     puffs = []
-    for k in range(16):
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.14, location=(0, 1.1 + k * 0.16, 0))
+    for k in range(18):
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.20, location=(0, 1.05 + k * 0.14, 0))
         pf = bpy.context.active_object
         pf.name = f"{name}_puff_{k}"
         pf.data.materials.append(mist_m)
@@ -1042,7 +1338,7 @@ def build_sign_board(name, png_name, loc, rot_z=0.0, size=(1.55, 0.62)):
     me_f.materials.append(wood_mat)
     fo = link(bpy.data.objects.new(name + "_frame", me_f))
     fo.parent = root
-    add_ink(fo, 0.012)
+    add_ink(fo, 0.011)
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, -0.015, 1.48))
     pl = bpy.context.active_object
@@ -1058,33 +1354,44 @@ def build_kaolin_sack(name, loc, rot_z=0.0, scale=1.0):
     root = empty(name, loc)
     root.rotation_euler = (0, 0, rot_z)
     root.scale = (scale, scale, scale)
-    m_bag = image_mat(f"{name}_lbl", os.path.join(TEX, "kaolin_bag.png"), rough=0.84)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.42))
+    if os.path.exists(os.path.join(A, "hessian_230", "Diffuse.jpg")):
+        m_bag = P.tex_mat(f"{name}_burlap", "hessian_230", "#d4c3a4", contrast=0.72, size=0.45, rough=0.90, bump=0.45)
+    else:
+        m_bag = flat_mat(f"{name}_burlap", "#cbb998", rough=0.90)
+    m_lbl = image_mat(f"{name}_lbl", os.path.join(TEX, "kaolin_bag.png"), rough=0.82, bump=0.14)
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.40))
     sack = bpy.context.active_object
     sack.name = f"{name}_body"
-    sack.scale = (0.58, 0.34, 0.84)
+    sack.scale = (0.56, 0.34, 0.80)
     bpy.ops.object.transform_apply(scale=True)
-    # Bevel nicely for plush sack silhouette
     bv = sack.modifiers.new("bv", "BEVEL")
-    bv.width = 0.08
-    bv.segments = 3
+    bv.width = 0.09
+    bv.segments = 4
     sack.data.materials.append(m_bag)
     sack.parent = root
-    add_ink(sack, 0.014)
+    add_ink(sack, 0.011)
+
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, -0.175, 0.42))
+    lbl = bpy.context.active_object
+    lbl.rotation_euler = (math.pi / 2, 0, 0)
+    lbl.scale = (0.44, 0.56, 1.0)
+    lbl.data.materials.append(m_lbl)
+    lbl.parent = root
     return root
 
 
 def build_spray_bottle(name, loc, scale=1.0):
     root = empty(name, loc)
     root.scale = (scale, scale, scale)
-    m_tank = flat_mat(f"{name}_tan", "#3a424c", rough=0.42, metal=0.65)
+    m_tank = P.tex_mat(f"{name}_tan", "rusty_metal_04", "#48525e", contrast=0.7, size=0.5, rough=0.48) if os.path.exists(os.path.join(A, "rusty_metal_04", "Diffuse.jpg")) else flat_mat(f"{name}_tan", "#3a424c", rough=0.42, metal=0.65)
     m_lbl = image_mat(f"{name}_lbl", os.path.join(TEX, "spray_label.png"), rough=0.52)
 
     bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.22, depth=0.62, location=(0, 0, 0.31))
     b = bpy.context.active_object
     b.data.materials.append(m_tank)
     b.parent = root
-    add_ink(b, 0.012)
+    add_ink(b, 0.010)
 
     bpy.ops.mesh.primitive_plane_add(size=0.38, location=(0, -0.225, 0.34))
     pl = bpy.context.active_object
@@ -1094,130 +1401,169 @@ def build_spray_bottle(name, loc, scale=1.0):
     return root
 
 
-def build_bug(name, loc=(0, 0, 2.0), kind="moth", scale=1.0, clay_boots=False):
-    """Expressive cartoon orchard moth/beetle with animated flapping wings, big eyes & optional white clay boots."""
+# ==============================================================================
+# CAMERA-FACING HAND-DRAWN 2D SPRITE CARD INSECTS (lit live via flatshade!)
+# ==============================================================================
+def _card_plane(name, w, h, png, nrm, key_obj):
+    me = bpy.data.meshes.new(name)
+    hw, hh = w / 2.0, h / 2.0
+    me.from_pydata([(-hw, -hh, 0.0), (hw, -hh, 0.0), (hw, hh, 0.0), (-hw, hh, 0.0)], [], [(0, 1, 2, 3)])
+    uv = me.uv_layers.new()
+    for i, c in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+        uv.data[i].uv = c
+    mat = flatshade.card_material(
+        name + "_m", png, nrm, key_obj,
+        emit=1.08, lo=0.56, hi=1.28, lit=0.42, sat=1.22, val=1.04, side=0.65,
+    )
+    me.materials.append(mat)
+    o = link(bpy.data.objects.new(name, me))
+    o.rotation_mode = "QUATERNION"
+    o.visible_shadow = True
+    return o
+
+
+def build_bug_card(name, key_obj, loc=(0, 0, 2.0), kind="moth", scale=0.85, state="hunt"):
+    """Expressive hand-drawn vec/rick10 2D bug card supporting instant live texture swaps."""
     root = empty(name, loc)
+    root.rotation_mode = "QUATERNION"
     root.scale = (scale, scale, scale)
+    w, h = 1.0, 0.75
 
-    body_col = "#6d5244" if kind == "moth" else "#382e4a"
-    wing_col = "#9c7e62" if kind == "moth" else "#483c60"
-    m_body = flat_mat(f"{name}_bd", body_col, rough=0.68)
-    m_wing = flat_mat(f"{name}_wg", wing_col, rough=0.58)
-    m_eye = flat_mat(f"{name}_ew", "#f8f9fc", rough=0.22, emit=0.28)
-    m_pupil = flat_mat(f"{name}_ep", "#141018", rough=0.2)
-    m_clay = flat_mat(f"{name}_cb", "#f2f5f8", rough=0.78)
+    if kind == "moth":
+        specs = {
+            "hunt": ("moth_hunt.png", "moth_hunt_n.png"),
+            "brake": ("moth_brake.png", "moth_brake_n.png"),
+            "clay": ("moth_clay.png", "moth_clay_n.png"),
+        }
+    else:
+        specs = {
+            "hunt": ("beetle_hunt.png", "beetle_hunt_n.png"),
+            "clay": ("beetle_clay.png", "beetle_clay_n.png"),
+        }
 
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=0.14, location=(0, 0, 0))
-    body = bpy.context.active_object
-    body.scale = (0.72, 1.65, 0.68)
-    body.data.materials.append(m_body)
-    body.parent = root
-    add_ink(body, 0.008)
+    cards = {}
+    for st, (png, nrm) in specs.items():
+        pl = _card_plane(f"{name}_{st}", w, h, os.path.join(TEX, png), os.path.join(TEX, nrm), key_obj)
+        pl.parent = root
+        pl.hide_render = (st != state)
+        cards[st] = pl
 
-    # Big comic eye pair facing forward (-Y)
-    eyes = []
-    for sd in (-1, 1):
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.072, location=(sd * 0.068, -0.19, 0.05))
-        ew = bpy.context.active_object
-        ew.data.materials.append(m_eye)
-        ew.parent = root
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=0.036, location=(0, -0.055, 0))
-        pu = bpy.context.active_object
-        pu.data.materials.append(m_pupil)
-        pu.parent = ew
-        eyes.append(ew)
-
-    # Hinged Wings
-    wings = []
-    for sd in (-1, 1):
-        wp = empty(f"{name}_wp_{sd}", (sd * 0.06, -0.02, 0.05), parent=root)
-        bpy.ops.mesh.primitive_circle_add(vertices=12, radius=0.22, fill_type="NGON", location=(sd * 0.21, 0.05, 0))
-        wm = bpy.context.active_object
-        wm.scale = (1.15, 0.72, 1.0)
-        wm.data.materials.append(m_wing)
-        wm.parent = wp
-        add_ink(wm, 0.006)
-        wings.append((sd, wp))
-
-    # 6 Cartoon Legs + optional oversized sticky chalk clay boot blobs!
-    legs = []
-    for row_i, ly in enumerate((-0.09, 0.0, 0.09)):
-        for sd in (-1, 1):
-            lp = empty(f"{name}_leg_{sd}_{row_i}", (sd * 0.07, ly, -0.05), parent=root)
-            bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.014, depth=0.14, location=(sd * 0.04, 0, -0.07))
-            lm = bpy.context.active_object
-            lm.rotation_euler = (0, sd * 0.35, 0)
-            lm.data.materials.append(m_pupil)
-            lm.parent = lp
-            if clay_boots:
-                bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.052, location=(sd * 0.07, 0, -0.14))
-                cl = bpy.context.active_object
-                cl.scale = (1.1, 1.15, 0.85)
-                cl.data.materials.append(m_clay)
-                cl.parent = lp
-                add_ink(cl, 0.005)
-            legs.append((row_i, sd, lp))
-
-    return dict(root=root, eyes=eyes, wings=wings, legs=legs)
+    return dict(root=root, cards=cards, kind=kind, base_scale=scale)
 
 
-def anim_bug(bug, f, wing_speed=1.35, eye_scale=1.0, boot_shake=0.0):
-    for sd, wp in bug["wings"]:
-        fl = math.sin(f * wing_speed) * 0.65 + 0.15
-        wp.rotation_euler = (0, -sd * fl, 0)
-    for ew in bug["eyes"]:
-        ew.scale = (eye_scale, eye_scale, eye_scale)
-    if boot_shake > 0:
-        for row_i, sd, lp in bug["legs"]:
-            wob = boot_shake * math.sin(f * 1.85 + row_i * 1.3 + sd * 0.9)
-            lp.rotation_euler = (wob, sd * 0.45 * wob, wob * 0.5)
+def anim_bug_card(bug, cam, f, state="hunt", tilt_deg=0.0, sx=1.0, sy=1.0, flip_x=False, seed=0):
+    """Orient flat to camera (no gimbal flip), swap state card visibility, and layer wing-flutter breathing."""
+    root = bug["root"]
+    if state not in bug["cards"]:
+        state = "clay" if "clay" in bug["cards"] and state == "brake" else "hunt"
+    for st, pl in bug["cards"].items():
+        pl.hide_render = (st != state)
+    # Lively cartoon buzz flutter
+    flutter = 1.0 + 0.055 * math.sin(f * 1.45 + seed * 1.9)
+    flutter_y = 1.0 - 0.04 * math.sin(f * 1.45 + seed * 1.9)
+    bs = bug["base_scale"]
+    sign = -1.0 if flip_x else 1.0
+    root.scale = (bs * sx * flutter * sign, bs * sy * flutter_y, bs)
+    q = cam.rotation_quaternion @ Quaternion((0, 0, 1), math.radians(tilt_deg))
+    root.rotation_quaternion = q
 
 
-def build_sun_shield_pair(loc=(0.0, 6.0, 1.75)):
-    """Tight branch closeup: uncoated green apple steaming under fiery rays vs white-clay apple reflecting rays."""
+# ==============================================================================
+# SUN-SHIELD MACRO: REAL FORKED BRANCH + REAL food_apple_01 PAIR + CLEAN RAYS
+# ==============================================================================
+def _make_arrow_mesh(name, shaft_r=0.018, head_r=0.052, length=0.56):
+    bm = bmesh.new()
+    s_len = length * 0.66
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=12, radius1=shaft_r, radius2=shaft_r,
+                          depth=s_len, matrix=Matrix.Translation((0, 0, -s_len * 0.5)))
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=12, radius1=head_r, radius2=0.0,
+                          depth=length - s_len, matrix=Matrix.Translation((0, 0, (length - s_len) * 0.5)))
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for p in me.polygons:
+        p.use_smooth = True
+    return me
+
+
+def build_sun_shield_pair(loc=(-0.65, 5.4, 2.08)):
+    """Close-up forked apple branch with real food_apple_01 fruit: left heat-scorched vs right chalk-white deflecting rays."""
     root = empty("sun_shield_pair", loc)
-    bark_mat = P.tex_mat("ss_bark", "pine_bark", "#6a4830", contrast=0.7, size=0.45, rough=0.86)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=14, radius=0.085, depth=2.3, location=(0, 0, 0.35))
-    br = bpy.context.active_object
-    br.rotation_euler = (0, math.pi / 2, 0)
-    br.data.materials.append(bark_mat)
+    bark_mat = P.tex_mat("ss_bark", "pine_bark", "#6c4830", contrast=0.72, size=0.42, rough=0.88, bump=0.48)
+
+    # Organic gently arched bark branch built from tapered rings
+    bm = bmesh.new()
+    seg_r = 12
+    pts = [Vector((-1.35 + i * 0.30, 0.04 * math.sin(i * 0.7), 0.38 + 0.07 * math.sin(i * 0.55))) for i in range(10)]
+    rings = []
+    for i, p in enumerate(pts):
+        rad = 0.072 * (1.0 - 0.35 * (i / 9.0))
+        d = (pts[min(i + 1, 9)] - pts[max(i - 1, 0)]).normalized()
+        q = d.to_track_quat("Z", "Y").to_matrix().to_4x4()
+        ring = [bm.verts.new(p + (q @ Vector((rad * math.cos(2 * math.pi * k / seg_r), rad * math.sin(2 * math.pi * k / seg_r), 0)))) for k in range(seg_r)]
+        rings.append(ring)
+    for i in range(len(rings) - 1):
+        for k in range(seg_r):
+            nk = (k + 1) % seg_r
+            bm.faces.new((rings[i][k], rings[i][nk], rings[i + 1][nk], rings[i + 1][k]))
+    bm.faces.new(rings[0][::-1])
+    bm.faces.new(rings[-1])
+    me_br = bpy.data.meshes.new("ss_branch_me")
+    bm.to_mesh(me_br)
+    bm.free()
+    for p in me_br.polygons:
+        p.use_smooth = True
+    me_br.materials.append(bark_mat)
+    br = link(bpy.data.objects.new("ss_branch", me_br))
     br.parent = root
-    add_ink(br, 0.012)
 
-    # Left: uncoated apple roasting orange
-    ap_hot = make_apple_coat_mat("ss_ap_hot", red_col="#c95e22", green_col="#7c6c22", gloss=0.22)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=14, radius=0.24, location=(-0.56, -0.04, 0.05))
-    al = bpy.context.active_object
-    al.scale = (1.0, 1.0, 0.92)
-    al.data.materials.append(ap_hot)
+    # Small hanging stems down to both macro apples
+    for sx in (-0.54, 0.54):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.014, depth=0.18, location=(sx, -0.02, 0.30))
+        st = bpy.context.active_object
+        st.data.materials.append(bark_mat)
+        st.parent = root
+
+    ap_me = load_shared_apple(0.42)
+    orig_ap_mt = ap_me.materials[0] if len(ap_me.materials) else None
+
+    # Left: blistered scorching apple
+    al = link(bpy.data.objects.new("ss_apple_hot", ap_me))
     al.parent = root
-    add_ink(al, 0.012)
+    al.location = (-0.54, -0.02, 0.04)
+    al.rotation_euler = (0.06, -0.1, 0.4)
+    m_hot = make_apple_coat_mat("ss_ap_hot", orig_mt=None, blistered=True, clay_init=0.0)
+    for idx in range(len(al.material_slots)):
+        al.material_slots[idx].link = "OBJECT"
+        al.material_slots[idx].material = m_hot
 
-    # Right: white chalk clay apple cooling & deflecting
-    ap_clay = flat_mat("ss_ap_clay", "#f2f5f9", rough=0.68, coat=0.1)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=14, radius=0.24, location=(0.56, -0.04, 0.05))
-    ar = bpy.context.active_object
-    ar.scale = (1.0, 1.0, 0.92)
-    ar.data.materials.append(ap_clay)
+    # Right: chalk-dusted matte white apple preserving full dimpled geometry!
+    ar = link(bpy.data.objects.new("ss_apple_clay", ap_me))
     ar.parent = root
-    add_ink(ar, 0.012)
+    ar.location = (0.54, -0.02, 0.04)
+    ar.rotation_euler = (0.04, 0.08, -0.5)
+    m_clay = make_apple_coat_mat("ss_ap_clay", orig_mt=orig_ap_mt, clay_init=0.92, gloss=0.08)
+    for idx in range(len(ar.material_slots)):
+        ar.material_slots[idx].link = "OBJECT"
+        ar.material_slots[idx].material = m_clay
 
-    # Fiery sun arrow beams (downward onto hot apple, reflected cleanly upward off clay apple)
-    m_hot_ray = flat_mat("hot_ray", "#ff6820", rough=0.3, emit=2.6)
-    m_ref_ray = flat_mat("ref_ray", "#fff0a0", rough=0.3, emit=2.2)
+    # Crisp sleek translucent sun rays (downward scorching orange vs reflected golden beams)
+    m_hot_ray = flat_mat("hot_ray", "#ff681c", rough=0.25, emit=2.8, alpha=0.88)
+    m_ref_ray = flat_mat("ref_ray", "#fff098", rough=0.25, emit=2.4, alpha=0.88)
+    ar_me = _make_arrow_mesh("ss_arrow_me", shaft_r=0.017, head_r=0.052, length=0.52)
 
     rays_in, rays_out = [], []
-    for k, dx in enumerate((-0.72, -0.56, -0.40)):
-        bpy.ops.mesh.primitive_cone_add(vertices=8, radius1=0.045, radius2=0.0, depth=0.65, location=(dx, -0.06, 0.72))
-        r_ = bpy.context.active_object
+    for dx in (-0.69, -0.54, -0.39):
+        r_ = link(bpy.data.objects.new(f"ray_in_{dx:.2f}", ar_me.copy()))
+        r_.location = (dx, -0.05, 0.80)
         r_.rotation_euler = (math.pi, 0, 0)
         r_.data.materials.append(m_hot_ray)
         r_.visible_shadow = False
         r_.parent = root
         rays_in.append((dx, r_))
-    for k, (dx, ang) in enumerate(((0.40, -0.55), (0.56, 0.0), (0.72, 0.55))):
-        bpy.ops.mesh.primitive_cone_add(vertices=8, radius1=0.0, radius2=0.05, depth=0.68, location=(dx, -0.06, 0.68))
-        r_ = bpy.context.active_object
+    for dx, ang in ((0.39, -0.55), (0.54, 0.0), (0.69, 0.55)):
+        r_ = link(bpy.data.objects.new(f"ray_out_{dx:.2f}", ar_me.copy()))
+        r_.location = (dx, -0.05, 0.72)
         r_.rotation_euler = (0, ang, 0)
         r_.data.materials.append(m_ref_ray)
         r_.visible_shadow = False
@@ -1227,26 +1573,42 @@ def build_sun_shield_pair(loc=(0.0, 6.0, 1.75)):
     return dict(root=root, rays_in=rays_in, rays_out=rays_out)
 
 
-def build_rain_curtain(n=48, center=(0.0, 7.0, 2.2), span=(9.0, 7.0, 4.2), seed=9):
+def build_rain_curtain(n=64, center=(-1.5, 6.5, 2.2), span=(8.0, 7.0, 4.4), seed=9):
     rng = random.Random(seed)
-    m_rain = flat_mat("rain_streak", "#c8e4ff", rough=0.1, emit=0.95)
+    m_rain = bpy.data.materials.get("rain_streak_v2")
+    if not m_rain:
+        m_rain = bpy.data.materials.new("rain_streak_v2")
+        m_rain.use_nodes = True
+        nt = m_rain.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Color"].default_value = lin("#d4ecff")
+        em.inputs["Strength"].default_value = 1.15
+        mx = nt.nodes.new("ShaderNodeMixShader")
+        mx.inputs[0].default_value = 0.44
+        nt.links.new(tr.outputs[0], mx.inputs[1])
+        nt.links.new(em.outputs[0], mx.inputs[2])
+        nt.links.new(mx.outputs[0], out.inputs[0])
+
     drops = []
     for k in range(n):
         x = center[0] + rng.uniform(-span[0] / 2, span[0] / 2)
         y = center[1] + rng.uniform(-span[1] / 2, span[1] / 2)
         z0 = center[2] + rng.uniform(-span[2] / 2, span[2] / 2)
-        bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.010, depth=0.48, location=(x, y, z0))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.0042, depth=0.52, location=(x, y, z0))
         d = bpy.context.active_object
         d.name = f"rain_{k}"
         d.rotation_euler = (0.0, 0.14, 0.0)
         d.data.materials.append(m_rain)
         d.visible_shadow = False
-        drops.append((d, x, y, z0, rng.uniform(0.18, 0.28)))
+        drops.append((d, x, y, z0, rng.uniform(0.20, 0.30)))
     return drops
 
 
 def build_orchard_world(mode="day", seed=1):
-    """Build complete rolling American orchard landscape, fences, farm props, lighting & haze."""
+    """Build complete rolling American orchard landscape, un-inked fences, real trees/shrubs, lighting & haze."""
     if mode == "day":
         sky("kloofendal_48d_partly_cloudy_puresky_4k.hdr", strength=0.95, sun_az=-125.0, tint="#fff4de", sat=1.22)
         key = sun(-125.0, 34.0, 8.2, "#fff2cf")
@@ -1281,7 +1643,9 @@ def build_orchard_world(mode="day", seed=1):
         bounce_fill(key, 0.40, "#a6c2f2", el=22.0)
         hcol = "#f4cfa4"
 
-    # Huge volume haze cube (>12m so never flagged by bbox clearance check!)
+    # Directional empty placed far toward sun so flatshade insect cards shade cleanly from real sun direction!
+    sun_proxy = empty("sun_proxy", tuple(Vector(key["dir_from"]) * 120.0))
+
     haze((0, 12, 8), (64, 64, 24), 0.0007, hcol)
     if mode in ("day", "amber", "sunburst"):
         motes((0, 7.5, 2.0), (14, 14, 4.2), 110, "#fff2d4", seed=seed + 5, emit=0.55)
@@ -1302,17 +1666,15 @@ def build_orchard_world(mode="day", seed=1):
     rmat = ground_mat("valley_hills", [("sparse_grass", "#4c6c34", 7.0, 0.28), ("brown_mud_dry", "#5a4d3c", 6.0, 0.24)], haze_col=hcol, haze_d=(30, 190, 0.72))
     hill_ring("valley_ridge", 0.0, 14.0, 44.0, 140.0, 16.5, rmat, seed=seed + 3)
 
-    # Background border woods far behind orchard aisles (r >= 22m)
     trees_bg(16, lambda r: (r.uniform(-34, 34), r.uniform(23, 38)), hf, aid="island_tree_02", h=(6.5, 9.5), seed=seed + 10)
-    grass_scatter(46, lambda r: (r.choice([-1, 1]) * r.uniform(0.25, 0.9) if r.random() < 0.5 else r.uniform(-7.0, 7.0), r.uniform(1.0, 18.0)), hf, seed=seed + 20)
+    grass_scatter(52, lambda r: (r.choice([-1, 1]) * r.uniform(0.25, 0.9) if r.random() < 0.5 else r.uniform(-7.0, 7.0), r.uniform(1.0, 18.0)), hf, seed=seed + 20)
+    shrub_scatter(18, lambda r: (r.choice([-1, 1]) * r.uniform(0.18, 0.62), r.uniform(2.6, 18.5)), hf, aid="shrub_04", h=(0.24, 0.44), seed=seed + 30)
 
-    # Split-rail fence along X=0.0 from Y=1.8 to Y=21.0 separating His vs Neighbor rows cleanly!
     build_fence("split_fence", (0.0, 1.8), (0.0, 21.0), posts=14)
-    # Roadside crate/bucket farm accents outside central camera aisle
     asset("wooden_crate_01", (-5.5, 4.2, hf(-5.5, 4.2)), rot_z=0.35, height=0.65)
     asset("wooden_bucket_01", (-4.8, 4.5, hf(-4.8, 4.5)), rot_z=-0.4, height=0.44)
     asset("wooden_crate_01", (5.4, 4.5, hf(5.4, 4.5)), rot_z=-0.25, height=0.65)
     if mode in ("dusk",):
         asset("Lantern_01", (-4.6, 5.2, 1.85), rot_z=0.2, height=0.45)
 
-    return dict(key=key, hf=hf, mode=mode, hcol=hcol)
+    return dict(key=key, sun_proxy=sun_proxy, hf=hf, mode=mode, hcol=hcol)

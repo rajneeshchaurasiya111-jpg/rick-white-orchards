@@ -80,7 +80,7 @@ def fetch_sfx_library():
     fetch_py = os.path.join(LIB, "fetch_freesound.py")
     queries = [
         ("foley", "1", "spray mist", "crowd laugh", "insect swarm", "apple crunch", "wind gust", "gentle rain", "birds singing"),
-        ("music", "1", "acoustic guitar", "warm piano"),
+        ("music", "2", "cheerful ukulele", "happy acoustic", "light folk guitar"),
     ]
     for cat, n, *qs in queries:
         try:
@@ -101,14 +101,20 @@ def load_manifest():
     return out
 
 
-def pick_audio(entries, cat_prefix, keyword):
+BAD_MUSIC_WORDS = ("ominous", "horror", "dark", "scary", "creepy", "sad", "suspense", "eerie", "tense", "doom", "sinister")
+
+
+def pick_audio(entries, cat_prefix, keyword, exclude_bad=False):
+    def _ok(r):
+        txt = (r.get("query", "") + " " + r.get("title", "")).lower()
+        return not (exclude_bad and any(b in txt for b in BAD_MUSIC_WORDS))
     for r in entries:
-        if r["file"].startswith(cat_prefix) and keyword in (r.get("query", "") + " " + r.get("title", "")).lower():
+        if r["file"].startswith(cat_prefix) and _ok(r) and keyword in (r.get("query", "") + " " + r.get("title", "")).lower():
             fp = os.path.join(LIB, r["file"])
             if os.path.exists(fp):
                 return fp, r
     for r in entries:
-        if r["file"].startswith(cat_prefix):
+        if r["file"].startswith(cat_prefix) and _ok(r):
             fp = os.path.join(LIB, r["file"])
             if os.path.exists(fp):
                 return fp, r
@@ -182,9 +188,11 @@ def main():
     if not args.no_fetch:
         fetch_sfx_library()
     entries = load_manifest()
-    music_fp, music_rec = pick_audio(entries, "music", "acoustic")
-    if not music_fp:
-        music_fp, music_rec = pick_audio(entries, "music", "piano")
+    music_fp, music_rec = None, None
+    for kw in ("cheerful", "happy", "ukulele", "folk", "acoustic"):
+        music_fp, music_rec = pick_audio(entries, "music", kw, exclude_bad=True)
+        if music_fp:
+            break
 
     cues_spec = [
         (find_word_t(words, "loaded a sprayer", 0.2), "spray mist", 2.0, -35, "auto", "kaolin sprayer hiss"),
@@ -237,9 +245,28 @@ def main():
         idx += 1
 
     n_mix = 1 + (1 if music_fp else 0) + len(foley_used)
-    fc.append(f"{mix_labels}amix=inputs={n_mix}:normalize=0:duration=first,atrim=0:{T:.3f},alimiter=limit=0.80[a]")
+    fc.append(f"{mix_labels}amix=inputs={n_mix}:normalize=0:duration=first,atrim=0:{T:.3f}[pre]")
+    pre_wav = os.path.join(work, "_mix_pre.wav")
+    subprocess.run(["ffmpeg", "-v", "error", "-y"] + ins + ["-filter_complex", ";".join(fc), "-map", "[pre]", "-ar", "48000", pre_wav], check=True)
+
+    # Two-pass post-mix loudnorm so final MP4 hits exact YouTube Shorts -14.1 LUFS / <= -2.0 dBTP!
+    p1 = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", pre_wav, "-af", "loudnorm=I=-14.1:TP=-2.0:LRA=2.3:print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    ).stderr
+    m_json = re.search(r"\{[\s\S]*\}", p1)
     mixed = os.path.join(work, "_mix.wav")
-    subprocess.run(["ffmpeg", "-v", "error", "-y"] + ins + ["-filter_complex", ";".join(fc), "-map", "[a]", "-ar", "48000", mixed], check=True)
+    if m_json:
+        js = json.loads(m_json.group(0))
+        ln_f = (
+            f"loudnorm=I=-14.1:TP=-2.0:LRA=2.3:linear=true:"
+            f"measured_I={js['input_i']}:measured_TP={js['input_tp']}:"
+            f"measured_LRA={js['input_lra']}:measured_thresh={js['input_thresh']}:"
+            f"offset={js['target_offset']},alimiter=limit=0.794"
+        )
+    else:
+        ln_f = "loudnorm=I=-14.1:TP=-2.0:LRA=2.3,alimiter=limit=0.794"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", pre_wav, "-af", ln_f, "-ar", "48000", mixed], check=True)
 
     os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
     subprocess.run([
